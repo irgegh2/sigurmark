@@ -1,0 +1,85 @@
+name: Build SODO macOS DMG
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-macos:
+    name: Build macOS DMG (Apple Silicon & Intel)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          pip install pyinstaller
+
+      - name: Build SODO 2.0.app with PyInstaller
+        run: |
+          pyinstaller --noconfirm \
+            --name="SODO 2.0" \
+            --windowed \
+            --onedir \
+            --add-data="static:static" \
+            --add-data="demo_dataset:demo_dataset" \
+            --add-data="demo_video.mp4:." \
+            --add-data="yolov8n.pt:." \
+            --collect-all ultralytics \
+            --collect-all torchvision \
+            --hidden-import torchvision \
+            --hidden-import torchvision.ops \
+            --hidden-import webview \
+            --hidden-import bottle \
+            --hidden-import cv2 \
+            --hidden-import fpdf \
+            --hidden-import reportlab \
+            --hidden-import PIL \
+            --hidden-import numpy \
+            --clean \
+            app.py
+
+          if [ -f "yolov8n.onnx" ]; then
+            cp -f "yolov8n.onnx" "dist/SODO 2.0.app/Contents/MacOS/" 2>/dev/null || true
+            cp -f "yolov8n.onnx" "dist/SODO 2.0.app/Contents/Resources/" 2>/dev/null || true
+          fi
+
+      - name: Package into SODO_macOS.dmg
+        run: |
+          DMG_STAGING="dist/dmg_staging"
+          DMG_OUTPUT="SODO_2.0_macOS.dmg"
+          rm -rf "$DMG_STAGING" "$DMG_OUTPUT"
+          mkdir -p "$DMG_STAGING"
+
+          cp -R "dist/SODO 2.0.app" "$DMG_STAGING/"
+          ln -s /Applications "$DMG_STAGING/Applications"
+
+          hdiutil create -volname "СОДО 2.0" \
+            -srcfolder "$DMG_STAGING" \
+            -ov -format UDZO \
+            "$DMG_OUTPUT"
+
+          rm -rf "$DMG_STAGING"
+
+      - name: Upload DMG Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SODO_2.0_macOS_DMG
+          path: SODO_2.0_macOS.dmg
+          if-no-files-found: error

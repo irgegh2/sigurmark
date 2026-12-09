@@ -1,0 +1,42 @@
+# Локальные материалы
+/Аудит SigurMark/
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# Окружение и кэши Python
+/.venv/
+/venv/
+/venv_build/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Рабочие проекты и результаты
+/workspace/
+/sigurmark_exports/
+/sodo_exports/
+/sigurmark_project.json
+/sodo_project.json
+
+# Сборки и дистрибутивы
+/build/
+/dist/
+/Release/
+/Release_Linux/
+/Release_macOS/
+/*_Setup.exe
+/*_Installer.zip
+/*.dmg
+/*.AppImage
+/*.msi
+/*.deb
+/*.pkg
+/app_payload.zip
+
+# Веса моделей
+/yolov8n.pt
+/yolov8n.onnx
