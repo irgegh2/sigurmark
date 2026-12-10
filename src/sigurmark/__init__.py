@@ -1,0 +1,1 @@
+"""SigurMark desktop application."""

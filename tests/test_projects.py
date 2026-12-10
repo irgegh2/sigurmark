@@ -6,9 +6,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from media import VideoFiles
-from projects import ProjectConflict, ProjectStore
-from storage import WorkspacePaths
+from sigurmark.services.media import VideoFiles
+from sigurmark.projects.store import ProjectConflict, ProjectStore
+from sigurmark.storage import WorkspacePaths
 
 
 class ProjectStoreTests(unittest.TestCase):

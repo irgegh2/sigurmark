@@ -1,23 +1,11 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 const { test } = require('node:test');
-const { webcrypto } = require('node:crypto');
-
-const script = fs.readFileSync(path.join(__dirname, '../static/js/project-persistence.js'), 'utf8');
-
-function createPersistence(api) {
-  const context = {
-    sigurmarkApi: api, setTimeout, clearTimeout, structuredClone, crypto: webcrypto
-  };
-  return vm.runInNewContext(`${script}\nProjectPersistence`, context);
-}
 
 test('joins edits to the same frame and updates SQLite once', async () => {
   const requests = [];
   let draft;
-  const Persistence = createPersistence({
+  const { ProjectPersistence } = await import('../src/sigurmark/web/js/project-persistence.js');
+  const api = {
     request: async route => route === '/api/project'
       ? { revision: 'initial', project: { images: [] } }
       : { drafts: [] },
@@ -27,8 +15,8 @@ test('joins edits to the same frame and updates SQLite once', async () => {
       requests.push(request);
       return { revision: 'saved' };
     }
-  });
-  const persistence = new Persistence(() => assert.fail('A note edit must not serialize the project'), () => {}, () => {});
+  };
+  const persistence = new ProjectPersistence(() => assert.fail('A note edit must not serialize the project'), () => {}, () => {}, api);
   await persistence.load();
   for (let index = 0; index < 20; index++) {
     persistence.schedule({ frameId: 'frame', fields: { user_notes: String(index) } });
@@ -53,7 +41,8 @@ test('continues pending edits after a crash with a lost save acknowledgment', as
   let committed = { revision: 'after-commit', project: { last_request_id: 'committed' } };
   let conflicts;
   const writes = [];
-  const Persistence = createPersistence({
+  const { ProjectPersistence } = await import('../src/sigurmark/web/js/project-persistence.js');
+  const api = {
     request: async route => route === '/api/project' ? committed : { drafts: [stale, original] },
     post: async () => {},
     sendSave: async request => {
@@ -61,8 +50,8 @@ test('continues pending edits after a crash with a lost save acknowledgment', as
       committed = { revision: 'final', project: { last_request_id: request.data.requestId } };
       return { revision: 'final' };
     }
-  });
-  const persistence = new Persistence(() => assert.fail(), () => {}, value => { conflicts = value; });
+  };
+  const persistence = new ProjectPersistence(() => assert.fail(), () => {}, value => { conflicts = value; }, api);
   assert.equal((await persistence.load()).recovered, true);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].data.revision, 'after-commit');

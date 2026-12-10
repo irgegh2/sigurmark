@@ -3,10 +3,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from sigurmark.paths import DEMO_VIDEO
+
 import cv2
 
-from media import VideoError, VideoFiles
-from storage import WorkspacePaths
+from sigurmark.services.media import VideoError, VideoFiles
+from sigurmark.storage import WorkspacePaths
 
 
 class VideoFilesTests(unittest.TestCase):
@@ -28,7 +30,7 @@ class VideoFilesTests(unittest.TestCase):
         self.assertEqual(list(self.workspace.workspace.glob('.video-*')), [])
 
     def test_video_returns_metadata_and_uniform_frames(self):
-        demo = Path(__file__).resolve().parents[1] / 'demo_video.mp4'
+        demo = DEMO_VIDEO
         with demo.open('rb') as source:
             with self.media.stage_upload(source, demo.stat().st_size, 'Тестовое видео.mp4') as (staged, meta):
                 self.assertEqual(meta['original_filename'], 'Тестовое видео.mp4')
@@ -41,7 +43,7 @@ class VideoFilesTests(unittest.TestCase):
         self.assertEqual(list(self.workspace.video.iterdir()), [])
 
     def test_consecutive_decode_matches_seeking_to_each_frame(self):
-        demo = Path(__file__).resolve().parents[1] / 'demo_video.mp4'
+        demo = DEMO_VIDEO
         capture = cv2.VideoCapture(str(demo))
         try:
             with self.media.stage_frames(demo, 'all') as (frames, folder):

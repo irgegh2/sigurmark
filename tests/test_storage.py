@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from storage import EXPORTS, PROJECTS, Storage, write_json
+from sigurmark.storage import EXPORTS, PROJECTS, Storage, write_json
 
 
 class StorageTests(unittest.TestCase):
@@ -85,6 +85,14 @@ class StorageTests(unittest.TestCase):
         write_json(storage.project.annotations, {'notes': 'Новая заметка'})
         self.assertNotEqual(self.open().project.annotations.read_bytes(), legacy.read_bytes())
         self.assertTrue((video / 'source_video.mp4').is_file())
+
+    def test_corrupt_legacy_json_remains_untouched_and_does_not_replace_empty_project(self):
+        old = self.installation / 'sigurmark_project.json'
+        old.write_text('{broken', encoding='utf-8')
+        storage = self.open()
+        self.assertTrue(storage.settings()['warnings'])
+        self.assertFalse(storage.project.annotations.exists())
+        self.assertEqual(old.read_text(encoding='utf-8'), '{broken')
 
     def test_rejects_bad_locations_without_partially_saving(self):
         storage = self.open()

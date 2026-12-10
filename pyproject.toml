@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sigurmark"
+version = "2.0.0"
+description = "Local desktop application for video annotation"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "fpdf2>=2.7",
+  "numpy>=1.24",
+  "opencv-python>=4.8",
+  "Pillow>=10",
+  "pywebview>=5",
+  "torch>=2",
+  "torchvision>=0.15",
+  "ultralytics>=8",
+]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6"]
+
+[project.scripts]
+sigurmark = "sigurmark.desktop:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+sigurmark = [
+  "web/*.html", "web/css/*", "web/js/*",
+  "resources/branding/*", "resources/demos/*.mp4", "resources/demos/images/*",
+]
+
+[tool.uv]
+environments = [
+  "sys_platform == 'darwin' or sys_platform == 'win32' or sys_platform == 'linux'",
+]

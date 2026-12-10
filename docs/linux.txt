@@ -1,0 +1,23 @@
+SigurMark на Linux
+
+Из корня распакованного архива запустите скрипт.
+
+    bash install_and_run_linux.sh
+
+Для исходников нужен Python 3.12 с поддержкой venv. Скрипт создаёт окружение,
+устанавливает зависимости из requirements/runtime.txt и добавляет SigurMark
+в меню приложений. При недоступном нативном WebView интерфейс откроется
+в браузере. Для явного запуска в браузере используйте флаг --browser.
+
+Последующие запуски
+
+    bash run_sigurmark.sh
+
+Сборка бинарной папки
+
+На Ubuntu 24.04 для сборки с системным Python нужны binutils и libpython3.12.
+
+    sudo apt install binutils libpython3.12
+    bash scripts/linux/build_linux_bin.sh
+
+Сборка появится в dist/SigurMark.

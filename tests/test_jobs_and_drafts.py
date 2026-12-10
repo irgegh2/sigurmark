@@ -76,6 +76,15 @@ class LocalServerTests(unittest.TestCase):
             }), (200, {'status': 'ok', 'results': {'frame.jpg': {'shapes': []}}}))
             self.assertEqual(self.request(server, '/api/ai/detect', {'frame_name': 'missing.jpg'})[0], 404)
 
+    def test_rejects_bad_request_shapes_and_oversized_payload_before_reading(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            self.assertEqual(self.request(server, '/api/video/extract', {'count': False})[0], 400)
+            self.assertEqual(self.request(server, '/api/ai/detect_batch', {'frame_names': [None]})[0], 400)
+            self.assertEqual(self.request(server, '/api/project/migration', {'state': []})[0], 400)
+            self.assertEqual(self.request(server, '/api/storage', {}, {'Content-Length': '16385'})[0], 413)
+            self.assertEqual(self.request(server, '/api/video/upload', {}, {'Content-Length': str(17 * 1024**3)})[0],
+                             413)
+
     def test_journal_survives_new_server_and_is_scoped_to_workspace(self):
         draft = {
             'id': 'd8f36eb0-6a0d-4a2d-b1ab-f1ce377ca293',

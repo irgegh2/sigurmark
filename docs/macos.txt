@@ -1,0 +1,18 @@
+SigurMark на macOS
+
+Готовая сборка
+Откройте SigurMark_macOS.dmg и перенесите SigurMark.app в «Программы».
+
+Запуск из исходников
+Нужен Python 3.12. Распакуйте ZIP и откройте
+Install_and_Run_SigurMark_Mac.command. Можно запустить тот же файл через терминал.
+
+    bash Install_and_Run_SigurMark_Mac.command
+
+Скрипт подготовит окружение и установит версии из requirements/runtime.txt.
+
+Сборка своего DMG
+
+    bash scripts/macos/build_macos_app.sh
+
+Готовый образ появится в dist/SigurMark_macOS.dmg.

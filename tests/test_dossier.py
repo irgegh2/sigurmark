@@ -1,12 +1,14 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+
+from sigurmark.paths import DEMO_IMAGES
 from zipfile import ZipFile
 
-from dossier import DossierExporter, ExportInputError
-from media import VideoFiles
-from projects import ProjectStore
-from storage import Storage
+from sigurmark.services.exports import DossierExporter, ExportInputError
+from sigurmark.services.media import VideoFiles
+from sigurmark.projects.store import ProjectStore
+from sigurmark.storage import Storage
 
 
 class DossierTests(unittest.TestCase):
@@ -16,11 +18,11 @@ class DossierTests(unittest.TestCase):
         root = Path(scratch.name).resolve()
         installation = root / 'SigurMark.app'
         installation.mkdir()
-        self.demo = Path(__file__).resolve().parents[1] / 'demo_dataset'
+        self.demo = DEMO_IMAGES
         self.storage = Storage(installation, root / 'data')
         media = VideoFiles(self.storage.project)
         projects = ProjectStore(self.storage.project, self.demo, media)
-        self.exporter = DossierExporter(self.storage, projects, lambda *parts: self.demo.parent.joinpath(*parts))
+        self.exporter = DossierExporter(self.storage, projects)
 
     def test_txt_export_contains_original_demo_frame_and_note(self):
         archive, result = self.exporter.create({
