@@ -248,6 +248,15 @@
           <button class="btn btn-primary btn-sm" id="btnAddClass" title="Добавить">+</button>
         </div>
       </div>
+      <div class="sidebar-section storage-section">
+        <div class="project-save">
+          <p id="projectSaveStatus" class="storage-path" role="status">Открытие проекта…</p>
+          <button type="button" class="btn btn-sm" id="retryProjectSave" hidden>Повторить сохранение</button>
+          <button type="button" class="btn btn-sm" id="downloadProjectDraft" hidden>Скачать конфликтующий черновик</button>
+          <button type="button" class="btn btn-sm" id="resumeVideoExtraction" hidden>Извлечь кадры</button>
+        </div>
+        <button class="btn" type="button" data-open-storage>Папки хранения</button>
+      </div>
     </aside>
 
     <!-- Center Canvas Workspace & Video Timeline -->
@@ -485,6 +494,8 @@
               </svg>
               <span>Сформировать архив датасета</span>
             </button>
+            <button class="btn btn-sm" type="button" data-open-storage>Папки хранения</button>
+            <p class="storage-path" id="exportResult" role="status"></p>
           </div>
 
           <!-- Standard Formats (YOLO / COCO / VOC) -->
@@ -725,6 +736,36 @@
     </div>
   </div>
 
+  <dialog class="modal-dialog storage-dialog" id="storageDialog" aria-labelledby="storageTitle">
+    <form id="storageForm">
+      <div class="modal-header">
+        <h2 class="modal-title" id="storageTitle">Папки хранения</h2>
+        <button class="modal-close" type="button" id="closeStorage" aria-label="Закрыть">×</button>
+      </div>
+      <div class="modal-content storage-fields">
+        <label for="storageProjects">Проекты</label>
+        <div class="storage-field">
+          <input type="text" name="projects_dir" id="storageProjects" aria-describedby="activeProjects">
+          <button class="btn btn-sm" type="button" data-pick-storage="projects_dir" hidden>Обзор…</button>
+        </div>
+        <p class="storage-path" id="activeProjects"></p>
+
+        <label for="storageExports">Экспорт</label>
+        <div class="storage-field">
+          <input type="text" name="exports_dir" id="storageExports" aria-describedby="activeExports">
+          <button class="btn btn-sm" type="button" data-pick-storage="exports_dir" hidden>Обзор…</button>
+        </div>
+        <p class="storage-path" id="activeExports"></p>
+        <p class="storage-path" id="storageStatus" role="status"></p>
+        <p class="storage-error" id="storageError" role="alert"></p>
+      </div>
+      <div class="modal-footer storage-footer">
+        <button type="button" class="btn" id="resetStorage">По умолчанию</button>
+        <button type="submit" class="btn btn-primary" id="saveStorage">Сохранить</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Toast Notification Container -->
   <div class="toast-container" id="toastContainer"></div>
 
@@ -732,6 +773,11 @@
   <script src="js/jszip.min.js"></script>
   <script src="js/exporter.js"></script>
   <script src="js/canvas.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/project-state.js"></script>
+  <script src="js/panels.js"></script>
+  <script src="js/project-persistence.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/storage-settings.js"></script>
 </body>
 </html>

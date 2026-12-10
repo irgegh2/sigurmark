@@ -1,0 +1,154 @@
+class ProjectPersistence {
+  constructor(snapshot, onStatus, onConflicts) {
+    this.snapshot = snapshot;
+    this.onStatus = onStatus;
+    this.onConflicts = onConflicts;
+    this.revision = null;
+    this.enabled = false;
+    this.pending = null;
+    this.failedRequest = null;
+    this.timer = null;
+    this.inFlight = null;
+    this.draftId = crypto.randomUUID();
+    this.journalTask = null;
+    this.journalDirty = false;
+    this.journalPresent = false;
+  }
+
+  async load() {
+    this.enabled = false;
+    let [data, { drafts }] = await Promise.all([
+      sigurmarkApi.request('/api/project'),
+      sigurmarkApi.request('/api/project/draft')
+    ]);
+    this.adopt(data.revision);
+    const recoverable = drafts.find(({ state }) => state.revision === data.revision ||
+      (state.request && state.request.data.requestId === data.project?.last_request_id));
+    this.onConflicts(drafts.filter(draft => draft !== recoverable));
+    if (recoverable) {
+      this.draftId = recoverable.id;
+      this.journalPresent = true;
+      const { request, pending } = recoverable.state;
+      this.failedRequest = request && request.data.requestId !== data.project?.last_request_id ? request : null;
+      this.pending = pending && { ...pending, frames: new Map(pending.frames) };
+      this.onStatus('Восстановление последних правок…');
+      if (!(await this.writePending())) throw new Error('Не удалось восстановить последние правки. Повторите сохранение.');
+      data = await sigurmarkApi.request('/api/project');
+      this.adopt(data.revision);
+    }
+    this.enabled = true;
+    return { project: data.project, recovered: Boolean(recoverable) };
+  }
+
+  adopt(revision) {
+    this.revision = revision;
+  }
+
+  hasPending() {
+    return this.pending !== null || this.failedRequest !== null || this.inFlight !== null;
+  }
+
+  schedule(change) {
+    if (!this.enabled) return;
+    const pending = this.pending ??= { full: null, frames: new Map() };
+    if (!change || (this.revision === null && !this.failedRequest)) {
+      pending.full = structuredClone(this.snapshot());
+      pending.frames.clear();
+      delete pending.activeFrameId;
+    } else if (change.frameId) {
+      pending.frames.set(change.frameId, { ...pending.frames.get(change.frameId), ...change.fields });
+    } else if ('activeFrameId' in change) {
+      pending.activeFrameId = change.activeFrameId;
+    }
+    this.onStatus('Сохранение…');
+    this.updateJournal();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.flush(), 250);
+  }
+
+  updateJournal() {
+    this.journalDirty = true;
+    this.journalTask ??= this.writeJournal().finally(() => { this.journalTask = null; });
+    return this.journalTask;
+  }
+
+  async writeJournal() {
+    while (this.journalDirty) {
+      this.journalDirty = false;
+      const pending = this.pending && { ...this.pending, frames: [...this.pending.frames] };
+      const state = pending || this.failedRequest
+        ? { revision: this.revision, request: this.failedRequest, pending }
+        : null;
+      if (!state && !this.journalPresent) continue;
+      if (state) this.journalPresent = true;
+      try {
+        await sigurmarkApi.post('/api/project/draft', { id: this.draftId, state }, 3000);
+        this.journalPresent = Boolean(state);
+      } catch {
+        if (state) this.onStatus('Черновик не записался. Сохранение проекта ещё не подтверждено.');
+      }
+    }
+  }
+
+  flush() {
+    clearTimeout(this.timer);
+    if (!this.enabled) return Promise.resolve(!this.hasPending());
+    if (this.inFlight) return this.inFlight;
+    this.inFlight = this.writePending().finally(() => { this.inFlight = null; });
+    return this.inFlight;
+  }
+
+  async writePending() {
+    do {
+      while (this.failedRequest || this.pending) {
+        try {
+          if (!this.failedRequest) {
+            this.failedRequest = this.prepareRequest(this.pending);
+            this.pending = null;
+          }
+          await this.updateJournal();
+          await this.send(this.failedRequest);
+          this.failedRequest = null;
+        } catch (error) {
+          this.onStatus(error.message || 'Не удалось сохранить правки.', true);
+          return false;
+        }
+      }
+      if (this.journalPresent) await this.updateJournal();
+    } while (this.pending);
+    this.onStatus('Сохранено');
+    return true;
+  }
+
+  prepareRequest({ full, frames, activeFrameId }) {
+    const details = full ? {
+      ...full,
+      images: full.images.map(frame => frames.has(frame.id) ? { ...frame, ...frames.get(frame.id) } : frame),
+      activeFrameId: activeFrameId === undefined ? full.activeFrameId : activeFrameId
+    } : {
+      frames: Array.from(frames, ([id, changes]) => ({ id, changes })),
+      activeFrameId
+    };
+    return {
+      url: full ? '/api/save_annotations' : '/api/project/changes',
+      data: { ...details, revision: this.revision, requestId: crypto.randomUUID() }
+    };
+  }
+
+  async send(request) {
+    let lastError;
+    for (const delay of [0, 250, 750]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      try {
+        const data = await sigurmarkApi.sendSave(request);
+        if (typeof data.revision !== 'string') throw new Error('Сервер не подтвердил сохранение.');
+        this.adopt(data.revision);
+        return;
+      } catch (error) {
+        if (error.status && error.status < 500) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+}

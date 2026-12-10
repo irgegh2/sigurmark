@@ -1208,6 +1208,107 @@ kbd {
   gap: 8px;
 }
 
+.storage-dialog {
+  margin: auto;
+  padding: 0;
+  color: var(--text-main);
+  max-height: 90vh;
+}
+
+.storage-dialog:not([open]) {
+  display: none;
+}
+
+.storage-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.storage-dialog form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.storage-fields {
+  display: grid;
+  gap: 8px;
+}
+
+.storage-fields label {
+  font-weight: 600;
+}
+
+.storage-fields label:not(:first-child) {
+  margin-top: 10px;
+}
+
+.storage-field {
+  display: flex;
+  gap: 8px;
+}
+
+.storage-field input {
+  min-width: 0;
+  flex: 1;
+  padding: 7px 9px;
+  color: var(--text-main);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  font: inherit;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.storage-dialog button:focus-visible,
+.storage-field input:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.storage-dialog button[hidden] {
+  display: none;
+}
+
+.storage-section {
+  margin-top: auto;
+}
+
+.project-save {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.project-save button {
+  justify-self: start;
+}
+
+.project-save button[hidden] {
+  display: none;
+}
+
+.storage-path {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.storage-path:empty,
+.storage-error:empty {
+  display: none;
+}
+
+.storage-error {
+  color: var(--accent-red);
+  overflow-wrap: anywhere;
+}
+
+.storage-footer {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
 /* Guide Cards */
 .guide-steps-list {
   display: flex;

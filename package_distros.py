@@ -566,6 +566,14 @@ def main():
 
     common_files = [
         "app.py",
+        "storage.py",
+        "projects.py",
+        "inference.py",
+        "jobs.py",
+        "project_drafts.py",
+        "project_database.py",
+        "media.py",
+        "dossier.py",
         "requirements.txt",
         "README.md",
         "SigurMark.png",

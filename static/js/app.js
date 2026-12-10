@@ -33,8 +33,12 @@ const DEFAULT_HOTKEYS = {
 
 class SodoApp {
   constructor() {
-    this.images = [];
-    this.currentImageIndex = -1;
+    this.project = new ProjectState();
+    this.panels = new ProjectPanels();
+    this.displayedFrame = null;
+    this._loadSeq = 0;
+    this.extracting = false;
+    this.importingVideo = false;
     this.filterMode = 'all'; // 'all' | 'threat' | 'labeled' | 'unlabeled'
     this.searchQuery = '';
     this.clipboardShape = null;
@@ -44,7 +48,6 @@ class SodoApp {
     this.lastAnnotatedImageName = null;
 
     // Video State
-    this.currentVideoMeta = null;
     this.isPlaying = false;
     this.playbackTimer = null;
 
@@ -53,27 +56,25 @@ class SodoApp {
     this.recordingAction = null;
 
     // Threat and Weapon Classes Palette
-    this.classes = [
-      { id: 'cls_person_clean', name: 'Человек без оружия', color: '#3b82f6' },
-      { id: 'cls_threat_gun', name: 'Человек с оружием', color: '#ef4444' },
-      { id: 'cls_weapon_rifle', name: 'Автомат', color: '#f59e0b' },
-      { id: 'cls_weapon_pistol', name: 'Пистолет', color: '#f59e0b' },
-      { id: 'cls_weapon_shotgun', name: 'Дробовик', color: '#f59e0b' },
-      { id: 'cls_weapon_knife', name: 'Холодное оружие', color: '#f59e0b' }
-    ];
-    this.activeClassId = this.classes[0].id;
-
     // DOM Elements
     this.canvasElem = document.getElementById('annotationCanvas');
-    this.fileListElem = document.getElementById('fileList');
-    this.objectsListElem = document.getElementById('objectsList');
-    this.classListElem = document.getElementById('classList');
     this.dropzoneElem = document.getElementById('dropzoneOverlay');
     this.statsElem = document.getElementById('headerStats');
     this.hotkeysModal = document.getElementById('hotkeysModal');
     this.videoModal = document.getElementById('videoExtractModal');
     this.guideModal = document.getElementById('guideModal');
     this.timelineSlider = document.getElementById('timelineSlider');
+    this.notesInput = document.getElementById('dossierNotesInput');
+    this.notesInput.disabled = true;
+    this.saveStatus = document.getElementById('projectSaveStatus');
+    this.retrySaveButton = document.getElementById('retryProjectSave');
+    this.resumeVideoButton = document.getElementById('resumeVideoExtraction');
+    this.downloadDraftButton = document.getElementById('downloadProjectDraft');
+    this.conflictingDrafts = [];
+    this.persistence = new ProjectPersistence(() => this.project.snapshot(), (message, failed = false) => {
+      this.saveStatus.textContent = message;
+      this.retrySaveButton.hidden = !failed;
+    }, drafts => this._setConflictingDrafts(drafts));
 
     // Initialize Canvas Engine
     this.engine = new CanvasEngine(this.canvasElem, {
@@ -84,7 +85,7 @@ class SodoApp {
       onZoomChange: (zoom) => this._onZoomChange(zoom),
     });
 
-    this.engine.setClasses(this.classes, this.activeClassId);
+    this.engine.setClasses(this.project.classes, this.project.activeClassId);
 
     // Setup UI & Events
     this.initTheme();
@@ -280,42 +281,39 @@ class SodoApp {
   // --- Video Pipeline & Extraction ---
 
   async handleVideoFile(file) {
-    this.showToast('Загрузка и анализ параметров видео...', 'info');
-    try {
-      const res = await fetch('/api/video/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-File-Name': encodeURIComponent(file.name)
-        },
-        body: file
-      });
-      const data = await res.json();
-      if (data.status === 'ok') {
-        this.currentVideoMeta = data.video;
-        this._showVideoExtractModal(data.video);
-      } else {
-        this.showToast('Ошибка при загрузке видео: ' + data.message, 'error');
-      }
-    } catch (e) {
-      console.error(e);
-      this.showToast('Сбой загрузки видеофайла.', 'error');
-    }
+    await this._importVideo('/api/video/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': encodeURIComponent(file.name)
+      },
+      body: file
+    });
   }
 
   async loadDemoVideo() {
-    this.showToast('Загрузка демонстрационного видео с угрозой...', 'info');
+    await this._importVideo('/api/video/demo_load');
+  }
+
+  async _importVideo(url, options) {
+    if (!(await this._readyToReplaceVideo()) || this.importingVideo) return;
+    this.importingVideo = true;
+    this.canvasElem.inert = true;
+    this.notesInput.disabled = true;
+    this.showToast('Загрузка и анализ параметров видео…', 'info');
     try {
-      const res = await fetch('/api/video/demo_load');
-      const data = await res.json();
-      if (data.status === 'ok') {
-        this.currentVideoMeta = data.video;
-        this._showVideoExtractModal(data.video);
-      } else {
-        this.showToast('Ошибка загрузки демо-видео.', 'error');
-      }
-    } catch (e) {
-      this.showToast('Не удалось загрузить демо-видео.', 'error');
+      const data = await sigurmarkApi.request(url, options);
+      this.persistence.adopt(data.revision);
+      this.project.currentVideoMeta = data.video;
+      await this._setProjectFrames([]);
+      this.saveStatus.textContent = 'Видео сохранено';
+      this._showVideoExtractModal(data.video);
+    } catch (error) {
+      this.showToast(error.message || 'Не удалось загрузить видео.', 'error');
+    } finally {
+      this.importingVideo = false;
+      this.canvasElem.inert = false;
+      this.notesInput.disabled = !this.displayedFrame;
     }
   }
 
@@ -324,10 +322,10 @@ class SodoApp {
     const labelTotal = document.getElementById('labelTotalFramesCount');
     if (box) {
       box.innerHTML = `
-        <strong>Файл:</strong> ${meta.original_filename}<br>
-        <strong>Длительность:</strong> ${meta.duration_formatted} (${meta.duration_sec} сек)<br>
-        <strong>Разрешение:</strong> ${meta.width} × ${meta.height} px  |  <strong>FPS:</strong> ${meta.fps}<br>
-        <strong>Всего кадров в видео:</strong> <span style="color: var(--accent-green); font-weight: 700;">${meta.total_frames}</span>
+        <strong>Файл:</strong> ${escapeXml(String(meta.original_filename ?? ''))}<br>
+        <strong>Длительность:</strong> ${escapeXml(String(meta.duration_formatted ?? ''))} (${Number(meta.duration_sec)} сек)<br>
+        <strong>Разрешение:</strong> ${Number(meta.width)} × ${Number(meta.height)} px  |  <strong>FPS:</strong> ${Number(meta.fps)}<br>
+        <strong>Всего кадров в видео:</strong> <span style="color: var(--accent-green); font-weight: 700;">${Number(meta.total_frames)}</span>
       `;
     }
     if (labelTotal) labelTotal.innerText = meta.total_frames;
@@ -338,6 +336,8 @@ class SodoApp {
   }
 
   async extractVideoFrames(count) {
+    if (!(await this._readyToReplaceVideo()) || this.extracting) return;
+    this.extracting = true;
     const progressDiv = document.getElementById('videoExtractProgress');
     const fill = document.getElementById('extractProgressBarFill');
     const txt = document.getElementById('extractProgressText');
@@ -346,62 +346,75 @@ class SodoApp {
     txt.innerText = 'Извлечение кадров из видео (OpenCV)...';
 
     try {
-      const res = await fetch('/api/video/extract', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ count: count })
-      });
-      fill.style.width = '80%';
-      const data = await res.json();
+      const data = await sigurmarkApi.post('/api/video/extract', { count: count });
       if (data.status === 'ok') {
         fill.style.width = '100%';
         txt.innerText = 'Готово!';
-        setTimeout(() => {
-          this.videoModal.classList.remove('open');
-          this._loadExtractedFrames(data.frames);
-        }, 300);
+        this.persistence.adopt(data.revision);
+        this.videoModal.classList.remove('open');
+        await this._setProjectFrames(data.frames);
+        this.saveStatus.textContent = 'Сохранено';
+        this.showToast(`Извлечено ${this.project.images.length} кадров. Готово к разметке!`, 'success');
       } else {
         this.showToast('Ошибка раскадровки: ' + data.message, 'error');
       }
     } catch (e) {
-      this.showToast('Ошибка при извлечении кадров.', 'error');
+      this.showToast(e.message || 'Ошибка при извлечении кадров.', 'error');
+    } finally {
+      this.extracting = false;
     }
   }
 
-  _loadExtractedFrames(frames) {
-    this.images = frames.map(f => ({
-      id: f.id,
-      name: f.name,
-      url: f.url,
-      timecode: f.timecode,
-      sequence_idx: f.sequence_idx,
-      width: f.width,
-      height: f.height,
-      shapes: f.shapes || [],
-      threat_status: f.threat_status || 'clear',
-      summary: f.summary || '',
-      user_notes: f.user_notes || ''
-    }));
+  async _readyToReplaceVideo() {
+    if (!this.persistence.enabled || this.extracting || this.resetting || this.importingVideo) return false;
+    if (this.project.images.some(frame => frame.shapes.length || frame.user_notes)) {
+      this.showToast('Сначала завершите текущую разметку и сбросьте проект.', 'warning');
+      return false;
+    }
+    return this.persistence.flush();
+  }
 
-    this.currentImageIndex = 0;
-    this.dropzoneElem.classList.add('hidden');
+  _updateResumeVideo() {
+    this.resumeVideoButton.hidden = !this.project.currentVideoMeta || this.project.images.length > 0;
+  }
 
+  async _setProjectFrames(frames, activeFrameId) {
+    this._loadSeq++;
+    this.project.currentImageIndex = -1;
+    this.displayedFrame = null;
+    this.lastAnnotatedShapes = null;
+    this.lastAnnotatedImageName = null;
+    this.engine.setImage(null);
+    this.project.replaceFrames(frames);
+
+    this.dropzoneElem.classList.toggle('hidden', this.project.images.length > 0);
+    this._updateResumeVideo();
     this._updateTimelineRange();
-    this._loadImageAtIndex(0);
     this._renderFileList();
     this._updateStats();
-
-    this.showToast(`Извлечено ${this.images.length} кадров. Готово к разметке!`, 'success');
+    if (this.project.images.length) {
+      const selected = this.project.images.findIndex(frame => frame.id === activeFrameId);
+      await this._loadImageAtIndex(Math.max(0, selected), { persist: false });
+    } else {
+      this.notesInput.value = '';
+      this.notesInput.disabled = true;
+      document.getElementById('dossierSummaryText').textContent = 'Загрузите видео, чтобы начать разметку.';
+      document.getElementById('dossierCropsGrid').replaceChildren();
+      document.getElementById('cropsCountBadge').textContent = '0 шт.';
+      document.getElementById('timelineCurrentInfo').textContent = 'Кадр 0 из 0';
+      document.getElementById('timelineThreatAlert').textContent = '';
+      this._renderObjectsList();
+    }
   }
 
   // --- Image Navigation & Timeline Scrubbing ---
 
   _updateTimelineRange() {
     const slider = this.timelineSlider;
-    if (this.images.length > 0) {
+    if (this.project.images.length > 0) {
       slider.min = 0;
-      slider.max = this.images.length - 1;
-      slider.value = this.currentImageIndex >= 0 ? this.currentImageIndex : 0;
+      slider.max = this.project.images.length - 1;
+      slider.value = this.project.currentImageIndex >= 0 ? this.project.currentImageIndex : 0;
     } else {
       slider.min = 0;
       slider.max = 0;
@@ -409,120 +422,71 @@ class SodoApp {
     }
   }
 
-  async _loadImageAtIndex(index) {
-    if (index < 0 || index >= this.images.length) return;
+  async _loadImageAtIndex(index, { persist = true } = {}) {
+    if (index < 0 || index >= this.project.images.length) return;
 
-    // Save previous frame state before switching
-    // Save previous frame state before switching
-    if (this.currentImageIndex >= 0 && this.currentImageIndex < this.images.length && this.currentImageIndex !== index) {
-      const curShapes = JSON.parse(JSON.stringify(this.engine.shapes));
-      curShapes.forEach(s => {
-        const cls = this.engine.getClassById(s.classId) || this.classes.find(c => c.id === s.classId);
-        if (cls) {
-          s.className = cls.name;
-          s.label = cls.name;
-          s.name = cls.name;
-          s.color = cls.color;
-        }
-      });
-      this.images[this.currentImageIndex].shapes = curShapes;
-      if (curShapes.length > 0) {
-        this.lastAnnotatedShapes = curShapes;
-        this.lastAnnotatedImageName = this.images[this.currentImageIndex].name;
-      }
-    }
+    const changed = index !== this.project.currentImageIndex;
+    const frame = this.project.images[index];
+    const sequence = ++this._loadSeq;
+    this.project.currentImageIndex = index;
+    this.displayedFrame = null;
+    this.notesInput.disabled = true;
+    this.engine.setImage(null);
+    this._highlightActiveFile();
+    this._updateTimelineInfo();
 
-    this.currentImageIndex = index;
-    const curImg = this.images[index];
-
-    // Concurrency sequence guard for rapid scrolling
-    this._loadSeq = (this._loadSeq || 0) + 1;
-    const currentSeq = this._loadSeq;
-
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        if (currentSeq !== this._loadSeq) {
-          resolve();
-          return;
-        }
-        curImg.width = img.naturalWidth;
-        curImg.height = img.naturalHeight;
-        this.engine.setImage(img, curImg.shapes || []);
-
-        this._renderObjectsList();
-        this._renderDossier();
-        this._updateHUD();
-        this._highlightActiveFile();
-        this._updateTimelineInfo();
-        this._updateStats();
-        resolve();
-      };
-      img.onerror = () => {
-        if (currentSeq !== this._loadSeq) {
-          resolve();
-          return;
-        }
-        // Retry with timestamp to bypass stale/interrupted cache
-        const retryImg = new Image();
-        retryImg.onload = () => {
-          if (currentSeq !== this._loadSeq) {
-            resolve();
-            return;
-          }
-          curImg.width = retryImg.naturalWidth;
-          curImg.height = retryImg.naturalHeight;
-          this.engine.setImage(retryImg, curImg.shapes || []);
-          this._renderObjectsList();
-          this._renderDossier();
-          this._updateHUD();
-          this._highlightActiveFile();
-          this._updateTimelineInfo();
-          this._updateStats();
-          resolve();
-        };
-        retryImg.onerror = () => {
-          if (currentSeq === this._loadSeq) {
-            this.showToast(`Ошибка загрузки кадра ${curImg.name}`, 'error');
-          }
-          resolve();
-        };
-        retryImg.src = curImg.url + (curImg.url.includes('?') ? '&' : '?') + 'retry=' + Date.now();
-      };
-      img.src = curImg.url + (curImg.url.includes('?') ? '&' : '?') + 't=' + (curImg._rev || index);
+    const image = new Image();
+    const loaded = await new Promise(resolve => {
+      image.onload = () => resolve(image);
+      image.onerror = () => resolve(null);
+      image.src = frame.url;
     });
+    if (sequence !== this._loadSeq) return;
+
+    this.displayedFrame = frame;
+    frame.missing_media = !loaded;
+    if (loaded) {
+      frame.width = loaded.naturalWidth;
+      frame.height = loaded.naturalHeight;
+    }
+    this.engine.setImage(loaded, frame.shapes);
+    this.notesInput.disabled = false;
+    this._renderObjectsList();
+    this._renderDossier();
+    this._updateHUD();
+    this._updateStats();
+    if (!loaded) this.showToast(`Файл кадра ${frame.name} недоступен. Разметка и заметки сохранены.`, 'warning');
+    if (persist && changed) this.saveState({ activeFrameId: frame.id });
   }
 
   prevImage() {
-    if (this.images.length === 0) return;
-    this._saveCurrentShapes();
+    if (this.project.images.length === 0) return;
     const filtered = this.getFilteredIndices();
-    const curPos = filtered.indexOf(this.currentImageIndex);
+    const curPos = filtered.indexOf(this.project.currentImageIndex);
     if (curPos > 0) this._loadImageAtIndex(filtered[curPos - 1]);
     else if (curPos === -1 && filtered.length > 0) this._loadImageAtIndex(filtered[0]);
   }
 
   nextImage() {
-    if (this.images.length === 0) return;
-    this._saveCurrentShapes();
+    if (this.project.images.length === 0) return;
     const filtered = this.getFilteredIndices();
-    const curPos = filtered.indexOf(this.currentImageIndex);
+    const curPos = filtered.indexOf(this.project.currentImageIndex);
     if (curPos !== -1 && curPos < filtered.length - 1) this._loadImageAtIndex(filtered[curPos + 1]);
     else if (curPos === -1 && filtered.length > 0) this._loadImageAtIndex(filtered[0]);
   }
 
   togglePlayback() {
-    if (this.images.length <= 1) return;
+    if (this.project.images.length <= 1) return;
     this.isPlaying = !this.isPlaying;
     const btn = document.getElementById('btnTimelinePlay');
     if (this.isPlaying) {
       btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
       this.playbackTimer = setInterval(() => {
-        if (this.currentImageIndex >= this.images.length - 1) {
+        if (this.project.currentImageIndex >= this.project.images.length - 1) {
           this.togglePlayback();
           return;
         }
-        this._loadImageAtIndex(this.currentImageIndex + 1);
+        this._loadImageAtIndex(this.project.currentImageIndex + 1);
       }, 100); // 10 FPS preview
     } else {
       btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
@@ -532,15 +496,15 @@ class SodoApp {
   }
 
   _updateTimelineInfo() {
-    if (this.currentImageIndex < 0 || this.currentImageIndex >= this.images.length) return;
-    const cur = this.images[this.currentImageIndex];
-    this.timelineSlider.value = this.currentImageIndex;
+    if (this.project.currentImageIndex < 0 || this.project.currentImageIndex >= this.project.images.length) return;
+    const cur = this.project.images[this.project.currentImageIndex];
+    this.timelineSlider.value = this.project.currentImageIndex;
 
     const info = document.getElementById('timelineCurrentInfo');
     const alert = document.getElementById('timelineThreatAlert');
 
     const tc = cur.timecode || '00:00.000';
-    if (info) info.innerText = `⏱ ${tc}  (Кадр ${this.currentImageIndex + 1} из ${this.images.length})`;
+    if (info) info.innerText = `⏱ ${tc}  (Кадр ${this.project.currentImageIndex + 1} из ${this.project.images.length})`;
 
     if (alert) {
       if (cur.threat_status === 'threat') {
@@ -556,10 +520,10 @@ class SodoApp {
   }
 
   _saveCurrentShapes() {
-    if (this.currentImageIndex >= 0 && this.currentImageIndex < this.images.length) {
+    if (this.displayedFrame && this.displayedFrame === this.project.images[this.project.currentImageIndex]) {
       const curShapes = JSON.parse(JSON.stringify(this.engine.shapes));
       curShapes.forEach(s => {
-        const cls = this.engine.getClassById(s.classId) || this.classes.find(c => c.id === s.classId);
+        const cls = this.engine.getClassById(s.classId) || this.project.classes.find(c => c.id === s.classId);
         if (cls) {
           s.className = cls.name;
           s.label = cls.name;
@@ -567,23 +531,30 @@ class SodoApp {
           s.color = cls.color;
         }
       });
-      this.images[this.currentImageIndex].shapes = curShapes;
+      this.displayedFrame.shapes = curShapes;
       if (curShapes.length > 0) {
         this.lastAnnotatedShapes = curShapes;
-        this.lastAnnotatedImageName = this.images[this.currentImageIndex].name;
+        this.lastAnnotatedImageName = this.project.images[this.project.currentImageIndex].name;
       }
       this._updateFrameThreatStatus();
-      this.saveState();
+      this._saveFrameShapes(this.displayedFrame);
     }
   }
 
+  _saveFrameShapes(frame) {
+    this.saveState({ frameId: frame.id, fields: {
+      shapes: frame.shapes,
+      threat_status: frame.threat_status
+    } });
+  }
+
   copyFromPreviousFrame() {
-    if (this.images.length === 0) return;
+    if (!this.displayedFrame || this.displayedFrame !== this.project.images[this.project.currentImageIndex]) return;
     let sourceShapes = null;
     let sourceName = '';
 
-    if (this.currentImageIndex > 0) {
-      const prevImg = this.images[this.currentImageIndex - 1];
+    if (this.project.currentImageIndex > 0) {
+      const prevImg = this.project.images[this.project.currentImageIndex - 1];
       if (prevImg.shapes && prevImg.shapes.length > 0) {
         sourceShapes = prevImg.shapes;
         sourceName = prevImg.name;
@@ -603,12 +574,12 @@ class SodoApp {
     this.engine.pushUndoState();
     const cloned = sourceShapes.map(s => {
       const c = JSON.parse(JSON.stringify(s));
-      c.id = 'shape_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6);
+      c.id = 'shape_' + crypto.randomUUID();
       return c;
     });
 
     this.engine.shapes = cloned;
-    this.images[this.currentImageIndex].shapes = JSON.parse(JSON.stringify(cloned));
+    this.project.images[this.project.currentImageIndex].shapes = JSON.parse(JSON.stringify(cloned));
     this.lastAnnotatedShapes = JSON.parse(JSON.stringify(cloned));
 
     this._updateFrameThreatStatus();
@@ -617,7 +588,7 @@ class SodoApp {
     this._renderFileList();
     this._updateStats();
     this.engine.requestRender();
-    this.saveState();
+    this._saveFrameShapes(this.displayedFrame);
 
     this.showToast(`Скопировано ${cloned.length} объектов с кадра "${sourceName}"!`, 'success');
   }
@@ -625,69 +596,44 @@ class SodoApp {
   // --- Frame Deletion & Purging ---
 
   deleteCurrentFrame() {
-    if (this.images.length === 0 || this.currentImageIndex === -1) return;
-    const removedName = this.images[this.currentImageIndex].name;
-    this.images.splice(this.currentImageIndex, 1);
+    if (this.project.images.length === 0 || this.project.currentImageIndex === -1) return;
+    const removedName = this.project.images[this.project.currentImageIndex].name;
+    this.project.images.splice(this.project.currentImageIndex, 1);
 
-    if (this.images.length === 0) {
-      this.currentImageIndex = -1;
-      this.dropzoneElem.classList.remove('hidden');
-      this.engine.setImage(null, []);
-      this._renderFileList();
-      this._renderObjectsList();
-      this._renderDossier();
-      this._updateStats();
+    if (!this.project.images.length) {
+      this._setProjectFrames([]);
+    } else {
       this._updateTimelineRange();
-      this.showToast(`Кадр ${removedName} удален. Проект пуст.`, 'info');
-      return;
+      this._loadImageAtIndex(Math.min(this.project.currentImageIndex, this.project.images.length - 1));
+      this._renderFileList();
+      this._updateStats();
     }
-
-    if (this.currentImageIndex >= this.images.length) {
-      this.currentImageIndex = this.images.length - 1;
-    }
-
-    this._updateTimelineRange();
-    this._loadImageAtIndex(this.currentImageIndex);
-    this._renderFileList();
-    this._updateStats();
-    this.showToast(`Кадр ${removedName} удален.`, 'info');
+    this.saveState();
+    this.showToast(`Кадр ${removedName} исключён из проекта.`, 'info');
   }
 
   async purgeEmptyFrames() {
-    const emptyCount = this.images.filter(i => !i.shapes || i.shapes.length === 0).length;
+    const emptyCount = this.project.images.filter(i => !i.shapes || i.shapes.length === 0).length;
     if (emptyCount === 0) {
       this.showToast('В проекте нет пустых кадров для очистки.', 'info');
       return;
     }
 
-    if (!confirm(`Будет удалено ${emptyCount} неразмеченных кадров из ${this.images.length}. Оставить только размеченные?`)) {
+    if (!confirm(`Будет удалено ${emptyCount} неразмеченных кадров из ${this.project.images.length}. Оставить только размеченные?`)) {
       return;
     }
 
     try {
-      const res = await fetch('/api/frames/purge_empty', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ frames: this.images })
-      });
-      const data = await res.json();
+      const data = await sigurmarkApi.post('/api/frames/purge_empty', { frames: this.project.images });
       if (data.status === 'ok') {
-        this.images = data.frames;
-        this.currentImageIndex = 0;
-        this._updateTimelineRange();
-        this._loadImageAtIndex(0);
-        this._renderFileList();
-        this._updateStats();
+        await this._setProjectFrames(data.frames);
+        this.saveState();
         this.showToast(`Успешно очищено ${data.purged_count} пустых кадров! Оставлено: ${data.remaining_count}`, 'success');
       }
     } catch (e) {
       // Client-side fallback
-      this.images = this.images.filter(i => i.shapes && i.shapes.length > 0);
-      this.currentImageIndex = 0;
-      this._updateTimelineRange();
-      this._loadImageAtIndex(0);
-      this._renderFileList();
-      this._updateStats();
+      await this._setProjectFrames(this.project.images.filter(i => i.shapes && i.shapes.length > 0));
+      this.saveState();
       this.showToast(`Очищено ${emptyCount} пустых кадров.`, 'success');
     }
   }
@@ -695,77 +641,72 @@ class SodoApp {
   // --- AI Weapon & Threat Detection Integration ---
 
   async runAiDetection(mode = 'current') {
-    if (this.images.length === 0) {
+    if (!this.project.images[this.project.currentImageIndex]) {
       this.showToast('Нет загруженных кадров для ИИ-разметки.', 'error');
       return;
     }
 
     if (mode === 'current') {
-      const cur = this.images[this.currentImageIndex];
+      const cur = this.project.images[this.project.currentImageIndex];
       this.showToast('🤖 Запуск локальной детекции людей и оружия на текущем кадре...', 'info');
 
       try {
-        const res = await fetch('/api/ai/detect', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ frame_name: cur.name })
-        });
-        const data = await res.json();
+        const data = await sigurmarkApi.post('/api/ai/detect', { frame_name: cur.name });
         if (data.status === 'ok') {
-          this._applyAiResultsToFrame(this.currentImageIndex, data.result);
+          const index = this.project.images.indexOf(cur);
+          if (index < 0 || this.resetting) return;
+          this._applyAiResultsToFrame(index, data.result);
+          this.saveState();
           this.showToast(`ИИ обнаружил объектов: ${data.result.shapes.length}!`, 'success');
         } else {
           this.showToast('Ошибка ИИ: ' + data.message, 'error');
         }
       } catch (e) {
         console.error(e);
-        this.showToast('Сбой вызова ИИ-детектора.', 'error');
+        this.showToast(e.message || 'Сбой вызова ИИ-детектора.', 'error');
       }
     } else if (mode === 'all') {
-      const names = this.images.map(i => i.name);
+      const submittedFrames = new Set(this.project.images);
+      const names = this.project.images.map(i => i.name);
       this.showToast(`🤖 Запуск пакетной ИИ-разметки для всех ${names.length} кадров...`, 'info');
 
       try {
-        const res = await fetch('/api/ai/detect_batch', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ frame_names: names })
-        });
-        const data = await res.json();
+        const data = await sigurmarkApi.post('/api/ai/detect_batch', { frame_names: names });
         if (data.status === 'ok') {
           let totalDetected = 0;
-          this.images.forEach((img, idx) => {
-            if (data.results[img.name]) {
+          this.project.images.forEach((img, idx) => {
+            if (submittedFrames.has(img) && data.results[img.name]) {
               this._applyAiResultsToFrame(idx, data.results[img.name], false);
               totalDetected += data.results[img.name].shapes.length;
             }
           });
 
-          this._loadImageAtIndex(this.currentImageIndex);
+          this._loadImageAtIndex(this.project.currentImageIndex);
           this._renderFileList();
           this._updateStats();
+          this.saveState();
           this.showToast(`Пакетная разметка завершена! Найдено объектов: ${totalDetected}`, 'success');
         }
       } catch (e) {
-        this.showToast('Ошибка пакетной детекции.', 'error');
+        this.showToast(e.message || 'Ошибка пакетной детекции.', 'error');
       }
     }
   }
 
   _applyAiResultsToFrame(frameIdx, result, refreshCurrent = true) {
-    const frame = this.images[frameIdx];
+    const frame = this.project.images[frameIdx];
     const aiShapes = result.shapes || [];
 
     // Ensure all AI classes exist in SODO palette
     aiShapes.forEach(s => {
-      let cls = this.classes.find(c => c.name === s.className);
+      let cls = this.project.classes.find(c => c.name === s.className);
       if (!cls) {
         cls = {
-          id: 'cls_' + Date.now() + '_' + Math.random().toString(36).substr(2, 4),
+          id: 'cls_' + crypto.randomUUID(),
           name: s.className,
           color: s.color || '#ef4444'
         };
-        this.classes.push(cls);
+        this.project.classes.push(cls);
       }
       s.classId = cls.id;
     });
@@ -775,9 +716,9 @@ class SodoApp {
     frame.summary = result.summary || '';
 
     this._renderClasses();
-    this.engine.setClasses(this.classes, this.activeClassId);
+    this.engine.setClasses(this.project.classes, this.project.activeClassId);
 
-    if (refreshCurrent && frameIdx === this.currentImageIndex) {
+    if (refreshCurrent && frame === this.displayedFrame) {
       this.engine.shapes = JSON.parse(JSON.stringify(aiShapes));
       this._renderObjectsList();
       this._renderDossier();
@@ -788,8 +729,8 @@ class SodoApp {
   }
 
   _updateFrameThreatStatus() {
-    if (this.currentImageIndex < 0 || this.currentImageIndex >= this.images.length) return;
-    const cur = this.images[this.currentImageIndex];
+    if (this.project.currentImageIndex < 0 || this.project.currentImageIndex >= this.project.images.length) return;
+    const cur = this.project.images[this.project.currentImageIndex];
     const shapes = this.engine.shapes;
 
     let hasThreat = false;
@@ -816,175 +757,48 @@ class SodoApp {
   // --- Dossier & Auto-Cropping Module ---
 
   _renderDossier() {
-    if (this.currentImageIndex < 0 || this.currentImageIndex >= this.images.length) return;
-    const cur = this.images[this.currentImageIndex];
-    const shapes = this.engine.shapes;
-
-    // 1. Update Threat Banner
-    const banner = document.getElementById('dossierThreatBanner');
-    const icon = document.getElementById('dossierThreatIcon');
-    const title = document.getElementById('dossierThreatTitle');
-
-    banner.className = `threat-banner ${cur.threat_status}`;
-    if (cur.threat_status === 'threat') {
-      icon.innerText = '🔴';
-      title.innerText = 'УГРОЗА: Обнаружен человек с оружием!';
-    } else if (cur.threat_status === 'warning') {
-      icon.innerText = '🟡';
-      title.innerText = 'ВНИМАНИЕ: Зафиксированы люди в кадре';
-    } else {
-      icon.innerText = '🟢';
-      title.innerText = 'ШТАТНО: Угроз не обнаружено';
-    }
-
-    // 2. Summary Text
-    const summaryElem = document.getElementById('dossierSummaryText');
-    if (summaryElem) {
-      summaryElem.innerText = cur.summary || (shapes.length > 0 ? `Всего объектов на кадре: ${shapes.length}.` : 'Кадр пуст.');
-    }
-
-    // 3. User Notes
-    const notesInput = document.getElementById('dossierNotesInput');
-    if (notesInput) {
-      notesInput.value = cur.user_notes || '';
-    }
-
-    // 4. Auto-Cropping Gallery
-    const cropsGrid = document.getElementById('dossierCropsGrid');
-    const badge = document.getElementById('cropsCountBadge');
-    if (badge) badge.innerText = `${shapes.length} шт.`;
-
-    if (!cropsGrid) return;
-    cropsGrid.innerHTML = '';
-
-    if (shapes.length === 0) {
-      cropsGrid.innerHTML = `<div style="padding: 16px; text-align: center; color: var(--text-dim); font-size: 11px;">Разметьте человека или оружие для создания автоматических кропов</div>`;
-      return;
-    }
-
-    // Render crop thumbnail for every shape using canvas
-    shapes.forEach((shape, idx) => {
-      const cls = this.engine.getClassById(shape.classId);
-      const bounds = DatasetExporter.getBounds(shape);
-
-      const card = document.createElement('div');
-      card.className = 'crop-card';
-      card.title = 'Кликните для выбора на холсте';
-
-      const cropDataUrl = this._createCanvasCrop(bounds);
-      const cname = shape.className || shape.label || shape.name || (cls ? cls.name : 'Объект');
-      const color = (cls ? cls.color : null) || shape.color || '#3b82f6';
-
-      // Smart Category Pill Identification
-      let tagType = 'person';
-      let tagLabel = '🔷 Человек';
-      const lower = cname.toLowerCase();
-      if (lower.includes('с оружием') || lower.includes('угроза')) {
-        tagType = 'threat';
-        tagLabel = '🔴 Угроза';
-      } else if (lower.includes('оружие') || lower.includes('автомат') || lower.includes('пистолет') || lower.includes('дробовик') || lower.includes('винтовка') || lower.includes('нож') || lower.includes('холодное')) {
-        tagType = 'weapon';
-        tagLabel = '🔶 Оружие';
-      } else if (lower.includes('без оружия') || lower.includes('человек') || lower.includes('персона') || lower.includes('субъект')) {
-        tagType = 'person';
-        tagLabel = '🔷 Человек';
-      } else {
-        tagType = 'neutral';
-        tagLabel = '⚪ Объект';
-      }
-
-      const areaPx = (bounds.width * bounds.height).toLocaleString('ru-RU');
-
-      card.innerHTML = `
-        <img class="crop-img-thumb" src="${cropDataUrl}" alt="${cname}">
-        <div class="crop-info">
-          <div class="crop-tag-pill ${tagType}">${tagLabel}</div>
-          <div class="crop-title" style="color: ${color}">${cname}</div>
-          <div class="crop-dimensions">${bounds.width} × ${bounds.height} px <span style="font-size: 10px; color: var(--text-dim);">(${areaPx} px²)</span></div>
-          <div style="font-size: 10px; color: var(--text-dim);">X: ${bounds.xmin}, Y: ${bounds.ymin}</div>
-        </div>
-      `;
-
-      card.addEventListener('click', () => {
-        this.engine.selectShapeById(shape.id);
-      });
-
-      cropsGrid.appendChild(card);
-    });
-  }
-
-  _createCanvasCrop(bounds) {
-    if (!this.engine.image) return '';
-    try {
-      const offCanvas = document.createElement('canvas');
-      const padX = Math.round(bounds.width * 0.1);
-      const padY = Math.round(bounds.height * 0.1);
-
-      const sx = Math.max(0, bounds.xmin - padX);
-      const sy = Math.max(0, bounds.ymin - padY);
-      const sw = Math.min(this.engine.imageWidth - sx, bounds.width + padX * 2);
-      const sh = Math.min(this.engine.imageHeight - sy, bounds.height + padY * 2);
-
-      offCanvas.width = 80;
-      offCanvas.height = 80;
-      const offCtx = offCanvas.getContext('2d');
-      offCtx.drawImage(this.engine.image, sx, sy, sw, sh, 0, 0, 80, 80);
-      return offCanvas.toDataURL('image/jpeg', 0.85);
-    } catch (e) {
-      return '';
-    }
+    this.panels.renderDossier(this.project.images[this.project.currentImageIndex], this.engine);
   }
 
   // --- Project Reset / Delete Video ---
 
   async resetProject() {
-    if (this.images.length > 0) {
-      if (!confirm('Вы уверены, что хотите удалить текущее видео, кадры и начать новый проект?')) {
-        return;
-      }
-    }
-
+    if (this.resetting || this.extracting || this.importingVideo || !this.persistence.enabled) return;
+    if ((this.project.images.length || this.project.currentVideoMeta) &&
+        !confirm('Удалить текущее видео, кадры и разметку и начать новый проект?')) return;
+    this.resetting = true;
+    this.canvasElem.inert = true;
+    this.notesInput.disabled = true;
+    if (this.isPlaying) this.togglePlayback();
     try {
-      await fetch('/api/project/reset', { method: 'POST' });
-    } catch (e) {
-      console.warn('Reset error:', e);
+      if (!(await this.persistence.flush())) return;
+      const data = await sigurmarkApi.post('/api/project/reset', { revision: this.persistence.revision });
+      this.persistence.adopt(data.revision);
+      this.project = new ProjectState();
+      this.engine.setClasses(this.project.classes, this.project.activeClassId);
+      this._renderClasses();
+      this.clipboardShape = null;
+      await this._setProjectFrames([]);
+      this.saveStatus.textContent = 'Новый проект';
+      this.showToast('Проект сброшен. Можно загрузить новое видео.', 'info');
+    } catch (error) {
+      this.showToast(error.message || 'Не удалось сбросить рабочий проект.', 'error');
+    } finally {
+      this.resetting = false;
+      this.canvasElem.inert = false;
+      this.notesInput.disabled = !this.displayedFrame;
     }
-
-    this.images = [];
-    this.currentImageIndex = -1;
-    this.currentVideoMeta = null;
-    this.history = [];
-    this.clipboardShapes = [];
-
-    if (this.engine) {
-      this.engine.shapes = [];
-      this.engine.image = null;
-      this.engine.selectedShapeId = null;
-      this.engine.hoveredShapeId = null;
-      this.engine.requestRender();
-    }
-
-    this._renderFileList();
-    this._updateStats();
-    this._renderDossier();
-    this._renderObjectsList();
-
-    const timelineBar = document.getElementById('videoTimelineBar');
-    if (timelineBar) timelineBar.style.display = 'none';
-
-    if (this.dropzoneElem) {
-      this.dropzoneElem.classList.remove('hidden');
-      this.dropzoneElem.style.display = 'flex';
-    }
-
-    this.showToast('Проект сброшен. Готов к загрузке нового видео или изображений.', 'info');
   }
 
   // --- Strict Flat-Structure Dataset Export (ZIP / RAR + PDF / TXT) ---
 
   async exportStrictDossier() {
-    if (this.images.length === 0) {
+    if (this.project.images.length === 0) {
       this.showToast('Нет кадров для экспорта.', 'error');
+      return;
+    }
+    if (this.project.images.some(frame => frame.missing_media)) {
+      this.showToast('Сначала верните недоступные файлы кадров в папку проекта.', 'error');
       return;
     }
 
@@ -992,31 +806,16 @@ class SodoApp {
 
     const archiveFmt = document.getElementById('exportArchiveFormat').value; // 'zip' or 'rar'
     const docFmt = document.getElementById('exportDocFormat').value;         // 'pdf' or 'txt'
-    const defaultName = `sigurmark_dataset_${Date.now()}.${archiveFmt}`;
-
-    let chosenPath = null;
-    // 1. First attempt native Windows File Dialog via backend
-    try {
-      const pathRes = await fetch('/api/export_choose_path', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ default_name: defaultName, format: archiveFmt })
-      });
-      const pathData = await pathRes.json();
-      if (pathData.status === 'ok' && pathData.chosen_path) {
-        chosenPath = pathData.chosen_path;
-      }
-    } catch (e) {
-      console.warn('Native dialog check:', e);
-    }
+    const result = document.getElementById('exportResult');
+    result.textContent = '';
 
     this.showToast(`Формирование датасета (${archiveFmt.toUpperCase()}) с разметкой на кадрах и досье (${docFmt.toUpperCase()})...`, 'info');
 
     try {
       // Prepare fully resolved frames with exact className and color on every shape
-      const resolvedFrames = this.images.map(img => {
+      const resolvedFrames = this.project.images.map(img => {
         const shapes = (img.shapes || []).map(s => {
-          const cls = this.engine.getClassById(s.classId) || this.classes.find(c => c.id === s.classId);
+          const cls = this.engine.getClassById(s.classId) || this.project.classes.find(c => c.id === s.classId);
           const name = s.className || s.label || s.name || (cls ? cls.name : 'Человек без оружия');
           const color = s.color || (cls ? cls.color : '#3b82f6');
           return {
@@ -1030,45 +829,28 @@ class SodoApp {
         return { ...img, shapes };
       });
 
-      const res = await fetch('/api/export_dossier', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await sigurmarkApi.post('/api/export_dossier', {
           archive_format: archiveFmt,
           doc_format: docFmt,
-          destination_path: chosenPath,
           frames: resolvedFrames,
-          classes: this.classes
-        })
-      });
-
-      const data = await res.json();
+          classes: this.project.classes
+        });
       if (data.status === 'ok') {
-        if (data.saved_to) {
-          this.showToast(`Датасет сохранен по пути: ${data.saved_to}`, 'success');
-        } else {
-          // Trigger browser file download if not directly saved to custom path
-          const link = document.createElement('a');
-          link.href = data.download_url;
-          link.download = data.archive_name;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          this.showToast(`Архив датасета ${data.archive_name} сохранен!`, 'success');
-        }
+        result.textContent = data.warning || `Архив сохранён в ${data.saved_to}`;
+        this.showToast('Архив готов.', 'success');
       } else {
         this.showToast('Ошибка при формировании архива: ' + data.message, 'error');
       }
     } catch (e) {
       console.error(e);
-      this.showToast('Сбой экспорта досье.', 'error');
+      this.showToast(e.message || 'Сбой экспорта досье.', 'error');
     }
   }
 
   // --- Standard UI Rendering & Lists ---
 
   getFilteredIndices() {
-    return this.images.map((img, idx) => {
+    return this.project.images.map((img, idx) => {
       const hasLabels = img.shapes && img.shapes.length > 0;
       const isThreat = img.threat_status === 'threat';
       const matchesSearch = this.searchQuery === '' || img.name.toLowerCase().includes(this.searchQuery.toLowerCase());
@@ -1091,177 +873,33 @@ class SodoApp {
   }
 
   _renderFileList() {
-    const listElem = this.fileListElem;
-    listElem.innerHTML = '';
-    const filteredIndices = this.getFilteredIndices();
-
-    if (filteredIndices.length === 0) {
-      listElem.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--text-dim); font-size: 12px;">Кадры не найдены</div>`;
-      return;
-    }
-
-    filteredIndices.forEach(idx => {
-      const img = this.images[idx];
-      const count = (img.shapes && img.shapes.length) || 0;
-      const isThreat = img.threat_status === 'threat';
-
-      const item = document.createElement('div');
-      item.className = `file-item ${idx === this.currentImageIndex ? 'active' : ''}`;
-      item.dataset.index = idx;
-
-      let badgeClass = 'badge-unlabeled';
-      let badgeText = 'нет';
-      if (isThreat) {
-        badgeClass = 'badge-threat';
-        badgeText = `⚠️ ${count}`;
-      } else if (count > 0) {
-        badgeClass = 'badge-labeled';
-        badgeText = `+${count}`;
-      }
-
-      item.innerHTML = `
-        <div class="file-meta">
-          <span style="font-size: 11px; font-family: monospace; color: var(--text-dim); min-width: 22px;">#${idx + 1}</span>
-          <span class="file-name" title="${img.name}">${img.name}</span>
-        </div>
-        <span class="file-badge ${badgeClass}">${badgeText}</span>
-      `;
-
-      item.addEventListener('click', () => {
-        this._loadImageAtIndex(idx);
-      });
-
-      listElem.appendChild(item);
-    });
-
-    this._updateFilterPillCounts();
+    this.panels.renderFileList(this.project.images, this.getFilteredIndices(), this.project.currentImageIndex,
+      index => this._loadImageAtIndex(index));
   }
 
   _highlightActiveFile() {
-    document.querySelectorAll('.file-item').forEach(el => {
-      const idx = parseInt(el.dataset.index, 10);
-      el.classList.toggle('active', idx === this.currentImageIndex);
-      if (idx === this.currentImageIndex) {
-        el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-      }
-    });
-  }
-
-  _updateFilterPillCounts() {
-    const total = this.images.length;
-    const threat = this.images.filter(i => i.threat_status === 'threat').length;
-    const labeled = this.images.filter(i => i.shapes && i.shapes.length > 0).length;
-    const unlabeled = total - labeled;
-
-    const pAll = document.querySelector('.filter-pill[data-filter="all"]');
-    const pThr = document.querySelector('.filter-pill[data-filter="threat"]');
-    const pLab = document.querySelector('.filter-pill[data-filter="labeled"]');
-    const pUnl = document.querySelector('.filter-pill[data-filter="unlabeled"]');
-
-    if (pAll) pAll.innerText = `Все (${total})`;
-    if (pThr) pThr.innerText = `Угрозы (${threat})`;
-    if (pLab) pLab.innerText = `Размечено (${labeled})`;
-    if (pUnl) pUnl.innerText = `Пусто (${unlabeled})`;
+    this.panels.highlightActiveFile(this.project.currentImageIndex);
   }
 
   _renderObjectsList() {
-    const listElem = this.objectsListElem;
-    listElem.innerHTML = '';
-    const shapes = this.engine.shapes;
-
-    document.getElementById('objectsCountBadge').innerText = shapes.length;
-
-    if (shapes.length === 0) {
-      listElem.innerHTML = `<div style="padding: 24px; text-align: center; color: var(--text-dim); font-size: 12px;">На этом кадре нет объектов.<br>Нажмите <kbd class="kbd-badge">W / Ц</kbd> или запустите <kbd class="kbd-badge">ИИ</kbd>.</div>`;
-      return;
-    }
-
-    shapes.forEach(shape => {
-      const cls = this.engine.getClassById(shape.classId);
-      const isSelected = shape.id === this.engine.selectedShapeId;
-
-      const item = document.createElement('div');
-      item.className = `object-item ${isSelected ? 'selected' : ''}`;
-      item.dataset.id = shape.id;
-
-      item.innerHTML = `
-        <div class="object-info">
-          <span class="class-color-badge" style="background-color: ${cls.color}"></span>
-          <span class="class-name">${cls.name}</span>
-        </div>
-        <div class="object-actions">
-          <button class="btn-ghost-danger btn-delete-obj" title="Удалить объект">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            </svg>
-          </button>
-        </div>
-      `;
-
-      item.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-delete-obj')) {
-          this.engine.selectedShapeId = shape.id;
-          this.engine.deleteSelectedShape();
-          return;
-        }
-        this.engine.selectShapeById(shape.id);
-      });
-
-      listElem.appendChild(item);
-    });
+    this.panels.renderObjectsList(this.engine);
   }
 
   _renderClasses() {
-    const list = this.classListElem;
-    list.innerHTML = '';
-
-    this.classes.forEach((cls, idx) => {
-      const shortcut = idx < 9 ? (idx + 1) : null;
-      const isActive = cls.id === this.activeClassId;
-
-      const item = document.createElement('div');
-      item.className = `class-item ${isActive ? 'active' : ''}`;
-      item.dataset.id = cls.id;
-
-      item.innerHTML = `
-        <div class="class-info">
-          <span class="class-color-badge" style="background-color: ${cls.color}"></span>
-          <span class="class-name" title="${cls.name}">${cls.name}</span>
-        </div>
-        <div style="display: flex; align-items: center; gap: 4px;">
-          ${shortcut ? `<span class="class-shortcut">${shortcut}</span>` : ''}
-          <button class="btn-ghost-danger btn-delete-class" title="Удалить класс" style="padding: 2px;">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-          </button>
-        </div>
-      `;
-
-      item.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-delete-class')) {
-          this.deleteClass(cls.id);
-          return;
-        }
-        this.setActiveClass(cls.id);
-      });
-
-      list.appendChild(item);
-    });
+    this.panels.renderClasses(this.project.classes, this.project.activeClassId,
+      id => this.setActiveClass(id), id => this.deleteClass(id));
   }
 
   setActiveClass(classId) {
-    this.activeClassId = classId;
-    this.engine.setClasses(this.classes, this.activeClassId);
+    this.project.activeClassId = classId;
+    this.engine.setClasses(this.project.classes, this.project.activeClassId);
 
     if (this.engine.selectedShapeId) {
       const shape = this.engine.shapes.find(s => s.id === this.engine.selectedShapeId);
       if (shape) {
         this.engine.pushUndoState();
         shape.classId = classId;
-        const cls = this.classes.find(c => c.id === classId);
+        const cls = this.project.classes.find(c => c.id === classId);
         if (cls) {
           shape.className = cls.name;
           shape.label = cls.name;
@@ -1271,31 +909,32 @@ class SodoApp {
         this._renderObjectsList();
         this._renderDossier();
         this.engine.requestRender();
-        this.saveState();
+        this._saveCurrentShapes();
       }
     }
+    this.saveState();
     this._renderClasses();
   }
 
   addClass(name, color) {
     if (!name || name.trim() === '') return;
     const newClass = {
-      id: 'cls_' + Date.now(),
+      id: 'cls_' + crypto.randomUUID(),
       name: name.trim(),
       color: color || '#ef4444'
     };
-    this.classes.push(newClass);
+    this.project.classes.push(newClass);
     this.setActiveClass(newClass.id);
     this.saveState();
   }
 
   deleteClass(classId) {
-    if (this.classes.length <= 1) return;
-    const idx = this.classes.findIndex(c => c.id === classId);
+    if (this.project.classes.length <= 1) return;
+    const idx = this.project.classes.findIndex(c => c.id === classId);
     if (idx !== -1) {
-      this.classes.splice(idx, 1);
-      if (this.activeClassId === classId) this.activeClassId = this.classes[0].id;
-      this.engine.setClasses(this.classes, this.activeClassId);
+      this.project.classes.splice(idx, 1);
+      if (this.project.activeClassId === classId) this.project.activeClassId = this.project.classes[0].id;
+      this.engine.setClasses(this.project.classes, this.project.activeClassId);
       this._renderClasses();
       this.saveState();
     }
@@ -1342,22 +981,22 @@ class SodoApp {
   }
 
   _updateHUD() {
-    if (this.currentImageIndex >= 0 && this.currentImageIndex < this.images.length) {
-      const curImg = this.images[this.currentImageIndex];
+    if (this.project.currentImageIndex >= 0 && this.project.currentImageIndex < this.project.images.length) {
+      const curImg = this.project.images[this.project.currentImageIndex];
       const hudDim = document.getElementById('hudDimensions');
       const statusImg = document.getElementById('statusImageName');
       const hudTc = document.getElementById('hudTimecode');
       if (hudDim) hudDim.innerText = `${curImg.width} × ${curImg.height} px`;
-      if (statusImg) statusImg.innerText = `${curImg.name} (${this.currentImageIndex + 1}/${this.images.length})`;
+      if (statusImg) statusImg.innerText = `${curImg.name} (${this.project.currentImageIndex + 1}/${this.project.images.length})`;
       if (hudTc) hudTc.innerText = curImg.timecode || '00:00.000';
     }
   }
 
   _updateStats() {
-    const total = this.images.length;
-    const labeled = this.images.filter(i => i.shapes && i.shapes.length > 0).length;
-    const threatCount = this.images.filter(i => i.threat_status === 'threat').length;
-    const totalObjects = this.images.reduce((acc, i) => acc + (i.shapes ? i.shapes.length : 0), 0);
+    const total = this.project.images.length;
+    const labeled = this.project.images.filter(i => i.shapes && i.shapes.length > 0).length;
+    const threatCount = this.project.images.filter(i => i.threat_status === 'threat').length;
+    const totalObjects = this.project.images.reduce((acc, i) => acc + (i.shapes ? i.shapes.length : 0), 0);
 
     const statTotal = document.getElementById('statTotalImages');
     const statLabeled = document.getElementById('statLabeledImages');
@@ -1377,64 +1016,73 @@ class SodoApp {
 
   // --- Persistence & State ---
 
-  saveState() {
-    try {
-      const state = {
-        classes: this.classes,
-        activeClassId: this.activeClassId,
-        images: this.images.map(i => ({
-          name: i.name,
-          timecode: i.timecode,
-          sequence_idx: i.sequence_idx,
-          threat_status: i.threat_status,
-          summary: i.summary,
-          user_notes: i.user_notes,
-          width: i.width,
-          height: i.height,
-          shapes: i.shapes
-        }))
-      };
-      localStorage.setItem('sodo_project_state_2', JSON.stringify(state));
+  saveState(change) {
+    if (!this.resetting) this.persistence.schedule(change);
+  }
 
-      fetch('/api/save_annotations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(state)
-      }).catch(() => {});
-    } catch (e) {}
+  async finishProjectBeforeClose() {
+    if (!this.persistence.hasPending()) return true;
+    if (await this.persistence.flush()) return true;
+    return confirm('Последние правки ещё не записались в проект. Всё равно закрыть SigurMark?');
   }
 
   async _checkServerAndLoadState() {
+    const mode = document.getElementById('statusMode');
     try {
-      const res = await fetch('/api/status');
-      if (res.ok) {
-        document.getElementById('statusMode').innerText = 'SigurMark: Онлайн (Видео + ИИ активны)';
+      const { project, recovered } = await this.persistence.load();
+      mode.textContent = 'SigurMark: Онлайн';
+      if (project?.classes?.length) {
+        this.project.classes = project.classes;
+        this.project.activeClassId = this.project.classes.some(cls => cls.id === project.activeClassId)
+          ? project.activeClassId : this.project.classes[0].id;
+        this.engine.setClasses(this.project.classes, this.project.activeClassId);
+        this._renderClasses();
       }
-    } catch (e) {
-      document.getElementById('statusMode').innerText = 'Автономный режим (SPA)';
+      if (project) {
+        this.project.currentVideoMeta = project.video;
+        await this._setProjectFrames(project.images, project.activeFrameId);
+        this.saveStatus.textContent = recovered ? 'Последние правки восстановлены' : 'Проект восстановлен';
+        return;
+      }
+      this.saveStatus.textContent = 'Новый проект';
+      this._checkAutoGuide();
+    } catch (error) {
+      this.retrySaveButton.hidden = false;
+      this.saveStatus.textContent = error.message || 'Не удалось открыть рабочий проект.';
+      this.showToast(this.saveStatus.textContent, 'error');
     }
+  }
 
-    try {
-      const saved = localStorage.getItem('sodo_project_state_2');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed.classes) {
-          this.classes = parsed.classes;
-          this.activeClassId = parsed.activeClassId || this.classes[0].id;
-          this.engine.setClasses(this.classes, this.activeClassId);
-          this._renderClasses();
-        }
+  _setConflictingDrafts(drafts) {
+    this.conflictingDrafts = drafts;
+    this.downloadDraftButton.hidden = drafts.length === 0;
+    if (drafts.length) this.showToast('Есть черновик от другой версии проекта. Его можно скачать в левой панели.', 'warning');
+  }
+
+  async _downloadConflictingDrafts() {
+    const saveDrafts = window.pywebview?.api?.export_project_drafts;
+    if (saveDrafts) {
+      try {
+        const saved = await saveDrafts(this.conflictingDrafts.map(draft => draft.id));
+        if (saved) this.showToast('Черновик сохранён в файл.', 'success');
+      } catch {
+        this.showToast('Не удалось сохранить файл черновика.', 'error');
       }
-    } catch (e) {}
-
-    // Interactive user guide automatic check
-    this._checkAutoGuide();
+      return;
+    }
+    const link = document.createElement('a');
+    const blob = new Blob([JSON.stringify(this.conflictingDrafts, null, 2)], { type: 'application/json' });
+    link.href = URL.createObjectURL(blob);
+    link.download = 'sigurmark-drafts.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   }
 
   // --- Layout-Independent Keyboard Events ---
 
   _bindHotkeys() {
     window.addEventListener('keydown', (e) => {
+      if (this.resetting || this.importingVideo) return;
       if (this.recordingAction) {
         this._finishRecordingHotkey(e);
         return;
@@ -1492,9 +1140,9 @@ class SodoApp {
       const digitMatch = e.code.match(/^(?:Digit|Numpad)([1-9])$/);
       if (digitMatch && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
         const classIdx = parseInt(digitMatch[1], 10) - 1;
-        if (classIdx >= 0 && classIdx < this.classes.length) {
+        if (classIdx >= 0 && classIdx < this.project.classes.length) {
           e.preventDefault();
-          this.setActiveClass(this.classes[classIdx].id);
+          this.setActiveClass(this.project.classes[classIdx].id);
         }
       }
     });
@@ -1551,6 +1199,24 @@ class SodoApp {
   // --- UI Event Listeners ---
 
   _bindUIEvents() {
+    this.retrySaveButton.addEventListener('click', () => {
+      if (this.persistence.enabled) this.persistence.flush();
+      else this._checkServerAndLoadState();
+    });
+    this.downloadDraftButton.addEventListener('click', () => this._downloadConflictingDrafts());
+    this.resumeVideoButton.addEventListener('click', () => {
+      if (this.project.currentVideoMeta) this._showVideoExtractModal(this.project.currentVideoMeta);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.persistence.hasPending()) this.persistence.flush();
+    });
+    window.addEventListener('beforeunload', event => {
+      if (this.persistence.hasPending()) {
+        this.persistence.flush();
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
     // Tool buttons
     document.querySelectorAll('.tool-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1626,7 +1292,7 @@ class SodoApp {
     // Video Timeline Slider
     this.timelineSlider.addEventListener('input', (e) => {
       const idx = parseInt(e.target.value, 10);
-      if (idx !== this.currentImageIndex) {
+      if (idx !== this.project.currentImageIndex) {
         this._loadImageAtIndex(idx);
       }
     });
@@ -1663,15 +1329,15 @@ class SodoApp {
     document.getElementById('btnDeleteCurrentFrame').addEventListener('click', () => this.deleteCurrentFrame());
 
     // Operator Notes Auto-Save
-    const notesInput = document.getElementById('dossierNotesInput');
-    if (notesInput) {
-      notesInput.addEventListener('input', (e) => {
-        if (this.currentImageIndex >= 0 && this.currentImageIndex < this.images.length) {
-          this.images[this.currentImageIndex].user_notes = e.target.value;
-          this.saveState();
-        }
-      });
-    }
+    this.notesInput.addEventListener('input', (e) => {
+      if (this.displayedFrame === this.project.images[this.project.currentImageIndex] && this.displayedFrame) {
+        this.displayedFrame.user_notes = e.target.value;
+        this.saveState({ frameId: this.displayedFrame.id, fields: { user_notes: e.target.value } });
+      }
+    });
+    this.notesInput.addEventListener('blur', () => {
+      if (this.persistence.hasPending()) this.persistence.flush();
+    });
 
     // Add Class
     const btnAddClass = document.getElementById('btnAddClass');
@@ -1710,7 +1376,7 @@ class SodoApp {
     });
 
     this.dropzoneElem.addEventListener('dragleave', (e) => {
-      if (this.images.length > 0 && e.target === this.dropzoneElem) {
+      if (this.project.images.length > 0 && e.target === this.dropzoneElem) {
         this.dropzoneElem.classList.add('hidden');
       }
       document.querySelector('.dropzone-card').classList.remove('drag-over');
@@ -1804,7 +1470,10 @@ class SodoApp {
       icon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3b82f6" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>';
     }
 
-    toast.innerHTML = `${icon}<span>${message}</span>`;
+    toast.innerHTML = icon;
+    const label = document.createElement('span');
+    label.textContent = message;
+    toast.appendChild(label);
     container.appendChild(toast);
 
     setTimeout(() => {

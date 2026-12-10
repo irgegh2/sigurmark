@@ -136,14 +136,17 @@ class CanvasEngine {
 
   setImage(imgElement, initialShapes = []) {
     this.image = imgElement;
-    this.imageWidth = imgElement.naturalWidth || imgElement.width;
-    this.imageHeight = imgElement.naturalHeight || imgElement.height;
+    this.imageWidth = imgElement?.naturalWidth || imgElement?.width || 0;
+    this.imageHeight = imgElement?.naturalHeight || imgElement?.height || 0;
     this.shapes = JSON.parse(JSON.stringify(initialShapes || []));
     this.selectedShapeId = null;
     this.polygonPoints = [];
     this.bboxStartPoint = null;
+    this.activeHandle = null;
+    this.dragStartImg = null;
     this.undoStack = [];
-    this.fitToScreen();
+    if (imgElement) this.fitToScreen();
+    else this.requestRender();
   }
 
   setClasses(classes, activeClassId) {
@@ -213,7 +216,7 @@ class CanvasEngine {
     if (!shape) return;
     this.pushUndoState();
     const cloned = JSON.parse(JSON.stringify(shape));
-    cloned.id = 'shape_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
+    cloned.id = 'shape_' + crypto.randomUUID();
     const offset = 20; // small shift
     if (cloned.type === 'bbox') {
       cloned.x = Math.min(Math.max(0, cloned.x + offset), Math.max(0, this.imageWidth - cloned.width));
@@ -618,7 +621,7 @@ class CanvasEngine {
         const clsColor = cls ? cls.color : (this.classes[0]?.color || '#3b82f6');
 
         const newShape = {
-          id: 'shape_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+          id: 'shape_' + crypto.randomUUID(),
           type: 'bbox',
           classId: this.activeClassId,
           className: clsName,
@@ -674,7 +677,7 @@ class CanvasEngine {
     const clsColor = cls ? cls.color : (this.classes[0]?.color || '#3b82f6');
 
     const newShape = {
-      id: 'shape_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
+      id: 'shape_' + crypto.randomUUID(),
       type: 'polygon',
       classId: this.activeClassId,
       className: clsName,
