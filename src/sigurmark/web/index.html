@@ -38,33 +38,12 @@
     </div>
 
     <div class="header-actions">
-      <!-- Hidden file inputs -->
-      <input type="file" id="folderInput" webkitdirectory directory multiple style="display: none;">
-      <input type="file" id="fileInput" multiple accept="image/*" style="display: none;">
-      <input type="file" id="videoInput" accept="video/*,.mkv,.avi,.mp4,.mov,.webm,.flv,.wmv,.mvp" style="display: none;">
-
-      <!-- Video Upload Button -->
-      <button class="btn btn-primary" id="btnOpenVideo" title="Загрузить видеофайл любого формата (MP4, AVI, MKV, MOV, WEBM...)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polygon points="23 7 16 12 23 17 23 7"></polygon>
-          <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
-        </svg>
-        <span>Видео</span>
-      </button>
-
-      <button class="btn" id="btnOpenFolder" title="Выбрать папку с изображениями">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
-        </svg>
-        <span>Папка</span>
-      </button>
-
-      <button class="btn" id="btnAddFiles" title="Добавить отдельные изображения">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <button class="btn btn-primary" type="button" id="btnOpenImport">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <line x1="12" y1="5" x2="12" y2="19"></line>
           <line x1="5" y1="12" x2="19" y2="12"></line>
         </svg>
-        <span>Файлы</span>
+        <span>Импорт</span>
       </button>
 
       <!-- Reset Video / New Project -->
@@ -88,7 +67,7 @@
 
       <!-- AI Threat Detection Dropdown -->
       <div class="dropdown" id="aiDropdown">
-        <button class="btn btn-ai" id="btnAiDetection" title="Запустить локальную ИИ-детекцию людей и оружия">
+        <button class="btn btn-ai" id="btnAiDetection" title="Получить предложения проверенной локальной модели">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="11" width="18" height="10" rx="2"></rect>
             <circle cx="12" cy="5" r="2"></circle>
@@ -96,7 +75,7 @@
             <line x1="8" y1="16" x2="8" y2="16"></line>
             <line x1="16" y1="16" x2="16" y2="16"></line>
           </svg>
-          <span>🤖 ИИ разметка</span>
+          <span>Авторазметка</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="6 9 12 15 18 9"></polyline>
           </svg>
@@ -107,20 +86,20 @@
               <circle cx="12" cy="12" r="10"></circle>
               <polyline points="12 6 12 12 14 14"></polyline>
             </svg>
-            <span>Разметить текущий кадр</span>
+            <span>Предложения для текущего кадра</span>
           </div>
           <div class="dropdown-divider"></div>
           <div class="dropdown-item" id="btnAiAllFrames">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2">
               <polygon points="5 3 19 12 5 21 5 3"></polygon>
             </svg>
-            <span>Разметить ВСЕ кадры пакета</span>
+            <span>Предложения для всех кадров</span>
           </div>
         </div>
       </div>
 
       <!-- Frame Cleaning Actions -->
-      <button class="btn" id="btnPurgeEmptyFrames" title="Удалить все кадры без единой разметки">
+      <button class="btn" id="btnPurgeEmptyFrames" title="Посмотреть кадры без фигур и заметок перед исключением">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="3 6 5 6 21 6"></polyline>
           <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -128,7 +107,7 @@
         <span>🧹 Очистить пустые</span>
       </button>
 
-      <button class="btn btn-icon" id="btnDeleteCurrentFrame" title="Удалить текущий кадр (Shift+Delete)">
+      <button class="btn btn-icon" id="btnDeleteCurrentFrame" aria-label="Исключить текущий кадр" title="Исключить текущий кадр (Shift+Delete)">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2">
           <polyline points="3 6 5 6 21 6"></polyline>
           <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -149,6 +128,12 @@
           <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path>
         </svg>
         <span>Отмена</span>
+      </button>
+      <button class="btn btn-icon" id="btnRedo" aria-label="Повторить действие" title="Повторить действие (Ctrl+Shift+Z или ⌘⇧Z)">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 7v6h-6"></path>
+          <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"></path>
+        </svg>
       </button>
 
       <button class="btn btn-success" id="btnTopExport" title="Экспорт датасета (ZIP / RAR + PDF / TXT)">
@@ -253,7 +238,11 @@
           <p id="projectSaveStatus" class="storage-path" role="status">Открытие проекта…</p>
           <button type="button" class="btn btn-sm" id="retryProjectSave" hidden>Повторить сохранение</button>
           <button type="button" class="btn btn-sm" id="downloadProjectDraft" hidden>Скачать конфликтующий черновик</button>
-          <button type="button" class="btn btn-sm" id="resumeVideoExtraction" hidden>Извлечь кадры</button>
+          <div class="video-source-controls" id="videoSourceControls" hidden>
+            <label for="videoSourceSelect">Источник видео</label>
+            <select id="videoSourceSelect"></select>
+            <button type="button" class="btn btn-sm" id="resumeVideoExtraction">Извлечь кадры</button>
+          </div>
         </div>
         <button class="btn" type="button" data-open-storage>Папки хранения</button>
         <button class="btn" type="button" id="openLegacyImport">Перенести старый проект</button>
@@ -264,6 +253,7 @@
     <div class="canvas-wrapper">
       <div class="canvas-container">
         <canvas id="annotationCanvas"></canvas>
+        <div id="frameLoading" class="frame-loading" role="status" hidden>Загрузка кадра…</div>
 
         <!-- Top-left Canvas HUD -->
         <div class="canvas-hud">
@@ -341,12 +331,10 @@
                 <line x1="12" y1="5" x2="12" y2="19"></line>
                 <line x1="5" y1="12" x2="19" y2="12"></line>
               </svg>
-              <span>➕ Добавить видео или перетащите файл сюда</span>
+              <span>Добавить видео, изображения или папку</span>
             </button>
 
             <div class="welcome-secondary-actions">
-              <button class="btn btn-secondary btn-sm" id="btnDropzoneFolder">Папка с кадрами</button>
-              <button class="btn btn-secondary btn-sm" id="btnDropzoneFiles">Выбрать файлы</button>
               <button class="btn btn-secondary btn-sm" id="btnDropzoneDemoVideo">🎬 Демо-видео</button>
             </div>
 
@@ -355,7 +343,7 @@
               <span class="hint-pill"><kbd>P</kbd> Полигон</span>
               <span class="hint-pill"><kbd>← / →</kbd> Кадры</span>
               <span class="hint-pill"><kbd>Ctrl+Shift+V</kbd> Копия</span>
-              <span class="hint-pill"><kbd>Shift+Del</kbd> Удалить кадр</span>
+              <span class="hint-pill"><kbd>Shift+Del</kbd> Исключить кадр</span>
             </div>
           </div>
         </div>
@@ -391,20 +379,19 @@
       <!-- Tab 1: Dossier & Auto-Crops -->
       <div class="tab-pane active" id="paneDossier">
         <div class="dossier-container">
-          <!-- Threat Banner -->
-          <div class="threat-banner clear" id="dossierThreatBanner">
-            <span style="font-size: 16px;" id="dossierThreatIcon">🟢</span>
-            <span id="dossierThreatTitle">ШТАТНО: Угроз не обнаружено</span>
-          </div>
-
-          <!-- Structured Summary Card -->
           <div class="dossier-card">
+            <div class="dossier-summary-text" id="dossierSummaryText">Выберите кадр или добавьте материалы.</div>
             <div class="dossier-card-title">
-              <span>Сводка обстановки</span>
-              <button class="btn btn-sm btn-ai" id="btnAiCurrentFrameDossier" style="padding: 2px 6px;">🤖 ИИ-анализ</button>
+              <span>Авторазметка</span>
+              <button type="button" class="btn btn-sm" id="btnAiCurrentFrameDossier" disabled>Запустить</button>
             </div>
-            <div class="dossier-summary-text" id="dossierSummaryText">
-              Кадр не размечен. Запустите ИИ-разметку или выделите объекты вручную (W - Box, P - Полигон).
+            <p id="automationStatus" role="status">Выберите кадр</p>
+            <p id="automationModel" class="storage-path"></p>
+            <div id="automationProposals" class="review-list"></div>
+            <div class="review-actions">
+              <button type="button" class="btn btn-sm" id="acceptProposals" disabled>Принять выбранные</button>
+              <button type="button" class="btn btn-sm" id="rejectProposals" disabled>Отклонить</button>
+              <button type="button" class="btn btn-sm" id="markReviewed" disabled>Отметить проверенным</button>
             </div>
           </div>
 
@@ -438,7 +425,8 @@
             <div class="filter-pill active" data-filter="all">Все (0)</div>
             <div class="filter-pill" data-filter="threat">Угрозы (0)</div>
             <div class="filter-pill" data-filter="labeled">Размечено (0)</div>
-            <div class="filter-pill" data-filter="unlabeled">Пусто (0)</div>
+            <div class="filter-pill" data-filter="unlabeled">Без фигур (0)</div>
+            <button type="button" class="filter-pill" data-filter="excluded">Исключено (0)</button>
           </div>
           <input type="text" class="search-input" id="searchFileInput" placeholder="Поиск по кадрам...">
         </div>
@@ -454,76 +442,53 @@
         </div>
       </div>
 
-      <!-- Tab 4: Strict Dataset Export -->
       <div class="tab-pane" id="paneExport">
         <div class="export-panel">
-          
-          <!-- Strict Dossier Export Card -->
-          <div class="export-card" style="border-color: var(--accent-blue);">
-            <div class="export-card-title" style="color: var(--accent-blue);">
-              <span>📦 Специфический экспорт датасета</span>
-            </div>
-            <div class="export-card-desc">
-              Строгая плоская структура архива по регламенту проекта:
-              <br>• <strong>Исходный видеофайл в корне</strong> (source_video.mp4).
-              <br>• Оставшиеся кадры и отчеты по порядку: <code>1.png</code>, <code>1.pdf</code>, <code>2.png</code>, <code>2.pdf</code>...
-              <br>• Внутри каждого <strong>PDF</strong>: кириллический отчет с описанием обстановки и <strong>встроенными картинками-кропами</strong> каждого объекта!
-            </div>
-
-            <div style="display: flex; gap: 8px; margin-top: 4px;">
-              <div style="flex: 1;">
-                <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">Архив:</label>
-                <select id="exportArchiveFormat" style="width: 100%; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 5px; border-radius: 4px; font-size: 12px;">
-                  <option value="zip">.ZIP (Встроенный)</option>
-                  <option value="rar">.RAR (WinRAR)</option>
-                </select>
-              </div>
-              <div style="flex: 1;">
-                <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">Документ:</label>
-                <select id="exportDocFormat" style="width: 100%; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 5px; border-radius: 4px; font-size: 12px;">
-                  <option value="pdf">.PDF (с кропами и шрифтом Arial)</option>
-                  <option value="txt">.TXT (текстовая сводка)</option>
-                </select>
+          <div class="export-card export-controls">
+            <label>Режим
+              <select id="exportMode"><option value="report">Отчёт</option><option value="dataset">Датасет</option></select>
+            </label>
+            <label>Кадры
+              <select id="exportScope">
+                <option value="all">Все включённые</option>
+                <option value="current">Текущий кадр</option>
+                <option value="selected">Выбрать вручную</option>
+              </select>
+            </label>
+            <p id="exportCount">Выбрано кадров: 0</p>
+            <div id="exportPicker" class="export-fields" hidden>
+              <input type="search" class="search-input" id="exportSearch" aria-label="Поиск по кадрам" placeholder="Поиск по кадрам">
+              <div id="exportRows" class="review-list"></div>
+              <div class="review-actions">
+                <button class="btn btn-sm" id="exportPrevious" type="button">Назад</button>
+                <span id="exportPage"></span>
+                <button class="btn btn-sm" id="exportNext" type="button">Дальше</button>
               </div>
             </div>
-
-            <button class="btn btn-primary" id="btnExportStrictDossier" style="margin-top: 8px; font-weight: 600;">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                <polyline points="7 10 12 15 17 10"></polyline>
-                <line x1="12" y1="15" x2="12" y2="3"></line>
-              </svg>
-              <span>Сформировать архив датасета</span>
-            </button>
-            <button class="btn btn-sm" type="button" data-open-storage>Папки хранения</button>
+            <div id="exportReportFields" class="export-fields">
+              <label>Документ
+                <select id="exportDocFormat"><option value="pdf">PDF</option><option value="txt">TXT</option></select>
+              </label>
+              <label>Архив
+                <select id="exportArchiveFormat"><option value="zip">ZIP</option></select>
+              </label>
+              <label class="inline-option"><input id="exportIncludeVideo" type="checkbox"> Включить исходное видео</label>
+            </div>
+            <div id="exportDatasetFields" class="export-fields" hidden>
+              <label>Формат аннотаций
+                <select id="exportDatasetFormat">
+                  <option value="yolo">YOLO TXT</option>
+                  <option value="coco">COCO JSON</option>
+                  <option value="voc">Pascal VOC XML</option>
+                </select>
+              </label>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnExportStrictDossier">Создать архив</button>
+            <button type="button" class="btn btn-sm" data-open-storage>Папки хранения</button>
             <p class="storage-path" id="exportResult" role="status"></p>
+            <ul id="exportWarnings" class="export-warnings"></ul>
+            <a class="btn btn-sm" id="exportDownload" download hidden>Скачать архив</a>
           </div>
-
-          <!-- Standard Formats (YOLO / COCO / VOC) -->
-          <div class="export-card">
-            <div class="export-card-title">
-              <span class="class-color-badge" style="background-color: #3b82f6;"></span>
-              <span>YOLO (v5 / v8 / v11)</span>
-            </div>
-            <button class="btn btn-sm" id="btnExportYOLO">Скачать YOLO (.zip)</button>
-          </div>
-
-          <div class="export-card">
-            <div class="export-card-title">
-              <span class="class-color-badge" style="background-color: #10b981;"></span>
-              <span>COCO JSON</span>
-            </div>
-            <button class="btn btn-sm" id="btnExportCOCO">Скачать COCO (.zip)</button>
-          </div>
-
-          <div class="export-card">
-            <div class="export-card-title">
-              <span class="class-color-badge" style="background-color: #f59e0b;"></span>
-              <span>Pascal VOC XML</span>
-            </div>
-            <button class="btn btn-sm" id="btnExportVOC">Скачать Pascal VOC (.zip)</button>
-          </div>
-
         </div>
       </div>
     </aside>
@@ -613,11 +578,11 @@
             <div class="guide-step-body">
               <div class="guide-step-title">Шаг 1. Загрузка и раскадровка видео</div>
               <div class="guide-step-text">
-                Нажмите кнопку <strong>«Видео»</strong> на верхней панели или просто перетащите файл в центр экрана (Drag-and-Drop). Поддерживаются любые форматы: <code>.mp4</code>, <code>.avi</code>, <code>.mkv</code>, <code>.mov</code>, <code>.webm</code>, <code>.flv</code> и др. в любом разрешении.
+                Откройте <strong>«Импорт»</strong> или перетащите файлы и папки в окно. Для изображений доступны JPEG, PNG, WebP и BMP. Для раскадровки выберите <strong>«Источник видео»</strong> в левой панели и нажмите <strong>«Извлечь кадры»</strong>.
               </div>
               <ul class="guide-step-bullets">
                 <li><strong>Пресеты:</strong> <code>50</code>, <code>100</code>, <code>200</code> кадров для быстрой равномерной выборки;</li>
-                <li><strong>Своё число:</strong> укажите точное количество (например, <code>10</code>) — система мгновенно извлечет ровно указанное число кадров;</li>
+                <li><strong>Своё число:</strong> укажите точное количество (например, <code>10</code>) для равномерной выборки;</li>
                 <li><strong>«На все кадры (100%)»</strong> — считывает видео целиком и извлекает абсолютно каждый кадр;</li>
                 <li><strong>Кнопка «🔄 Сброс»</strong> в шапке полностью очищает текущее видео и проект, если нужно начать заново.</li>
               </ul>
@@ -651,7 +616,7 @@
               <ul class="guide-step-bullets">
                 <li><strong>Прямоугольник (Bounding Box):</strong> клавиша <code>W</code> — зажмите левую кнопку мыши и растяните рамку вокруг объекта;</li>
                 <li><strong>Полигон (Polygon):</strong> клавиша <code>P</code> — кликайте по точкам контура сложной формы, замкните на первой точке;</li>
-                <li><strong>«🤖 ИИ разметка»:</strong> нажмите кнопку на панели для автоматического поиска людей и оружия (можно разметить текущий кадр или пакетно все кадры разом);</li>
+                <li><strong>Авторазметка</strong> доступна для проверенных категорий модели. Примите или отклоните предложения во вкладке «Досье».</li>
                 <li><strong>Копия с предыдущего кадра:</strong> клавиши <code>Ctrl+Shift+V</code> мгновенно копируют разметку с прошлого кадра на текущий.</li>
               </ul>
             </div>
@@ -666,8 +631,10 @@
                 Формируйте чистый датасет без «мусорных» кадров, на которых ничего не происходит.
               </div>
               <ul class="guide-step-bullets">
-                <li><strong>Удалить один кадр:</strong> нажмите кнопку <code>🗑️</code> или комбинацию <code>Shift+Del</code>;</li>
-                <li><strong>«🧹 Очистить пустые»:</strong> кнопка на панели в один клик находит и удаляет все неразмеченные кадры без объектов, оставляя только важные кадры с непрерывной сквозной перенумерацией.</li>
+                <li><strong>Исключить кадр</strong> можно кнопкой <code>🗑️</code> или сочетанием <code>Shift+Del</code>.</li>
+                <li><strong>Очистить пустые</strong> покажет список кадров без фигур и заметок перед подтверждением.</li>
+                <li><strong>Вернуть кадр</strong> можно во вкладке «Кадры», в списке «Исключено».</li>
+                <li><strong>Отмена и повтор</strong> доступны с панели и по <code>Ctrl+Z</code> и <code>Ctrl+Shift+Z</code> или с <code>⌘</code> на Mac.</li>
               </ul>
             </div>
           </div>
@@ -681,9 +648,9 @@
                 Нажмите <strong>«Экспорт»</strong> на верхней панели или перейдите на вкладку «Экспорт» справа.
               </div>
               <ul class="guide-step-bullets">
-                <li>Выберите формат архива (<code>.zip</code> или <code>.rar</code>) и формат досье (<code>.pdf</code> или <code>.txt</code>);</li>
-                <li>Система откроет <strong>стандартное окно сохранения Windows</strong> — выберите папку на вашем компьютере и имя файла;</li>
-                <li>Внутри архива сохраняются: <strong>размеченные кадры с цветными контурами</strong> (<code>1.jpg</code>, <code>2.jpg</code>...), файлы досье с встроенными вырезками (<code>1.pdf</code>, <code>2.pdf</code>...) и оригинальное исходное видео <code>source_video.mp4</code>.</li>
+                <li><strong>Отчёт</strong> сохраняет JPG, PDF или TXT, заметки и при необходимости исходное видео.</li>
+                <li><strong>Датасет</strong> сохраняет исходные изображения и отдельные файлы аннотаций YOLO, COCO или Pascal VOC.</li>
+                <li>Выберите кадры и создайте архив. Его путь и предупреждения появятся во вкладке «Экспорт».</li>
               </ul>
             </div>
           </div>
@@ -767,6 +734,71 @@
     </form>
   </dialog>
 
+  <dialog class="modal-dialog storage-dialog" id="mediaImportDialog" aria-labelledby="mediaImportTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="mediaImportTitle">Импорт материалов</h2>
+      <button class="modal-close" type="button" id="closeMediaImport" aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content media-import-content">
+      <div class="media-drop-area" id="mediaDropArea">
+        <p>Перетащите сюда видео, изображения или папки.</p>
+        <div class="media-import-actions">
+          <button type="button" class="btn btn-primary" id="chooseMediaFiles">Выбрать файлы</button>
+          <button type="button" class="btn" id="chooseMediaFolder">Выбрать папку</button>
+        </div>
+      </div>
+      <input type="file" id="mediaFileInput" multiple hidden
+             accept="video/*,.mp4,.mov,.avi,.mkv,.webm,.flv,.wmv,.m4v,.mvp,.mpeg,.mpg,.mts,.m2ts,.3gp,image/jpeg,image/png,image/webp,image/bmp,.jpg,.jpeg,.png,.webp,.bmp">
+      <input type="file" id="mediaFolderInput" webkitdirectory directory multiple hidden>
+      <p class="storage-path" id="mediaImportStatus" role="status"></p>
+      <progress id="mediaImportProgress" aria-label="Ход импорта" hidden></progress>
+      <div class="media-import-results" id="mediaImportResults" hidden>
+        <section>
+          <h3 id="mediaAddedHeading">Добавлено</h3>
+          <ul id="mediaAddedFiles" aria-labelledby="mediaAddedHeading"></ul>
+        </section>
+        <section>
+          <h3 id="mediaRejectedHeading">Пропущено</h3>
+          <ul id="mediaRejectedFiles" aria-labelledby="mediaRejectedHeading"></ul>
+        </section>
+      </div>
+    </div>
+    <div class="modal-footer storage-footer">
+      <button type="button" class="btn" id="extractImportedVideo" hidden>Извлечь кадры</button>
+      <button type="button" class="btn btn-primary" id="finishMediaImport">Готово</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="purgeDialog" aria-labelledby="purgeTitle">
+    <form method="dialog">
+      <div class="modal-header"><h2 class="modal-title" id="purgeTitle">Очистка пустых кадров</h2></div>
+      <div class="modal-content storage-fields">
+        <p id="purgeDescription"></p>
+        <ul class="purge-frame-list" id="purgeFrameList"></ul>
+      </div>
+      <div class="modal-footer storage-footer">
+        <button class="btn" value="cancel" autofocus>Отмена</button>
+        <button class="btn btn-primary" value="confirm">Исключить кадры</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="deleteClassDialog" aria-labelledby="deleteClassTitle">
+    <form method="dialog">
+      <div class="modal-header"><h2 class="modal-title" id="deleteClassTitle">Удалить класс</h2></div>
+      <div class="modal-content storage-fields">
+        <p id="deleteClassDescription"></p>
+        <label id="classReplacementLabel">Переназначить объекты
+          <select id="classReplacement"></select>
+        </label>
+      </div>
+      <div class="modal-footer storage-footer">
+        <button class="btn" value="cancel" formnovalidate autofocus>Отмена</button>
+        <button class="btn btn-primary" value="confirm">Удалить класс</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog class="modal-dialog storage-dialog" id="legacyImportDialog" aria-labelledby="legacyImportTitle">
     <form id="legacyImportForm">
       <div class="modal-header">
@@ -802,7 +834,6 @@
   <div class="toast-container" id="toastContainer"></div>
 
   <!-- Scripts -->
-  <script src="js/jszip.min.js"></script>
   <script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -9,7 +9,6 @@ class CanvasEngine {
     this.canvas = canvasElement;
     this.ctx = canvasElement.getContext('2d', { willReadFrequently: false });
     this.options = Object.assign({
-      onShapeCreated: () => {},
       onShapeSelected: () => {},
       onShapeModified: () => {},
       onCursorMove: () => {},
@@ -30,6 +29,8 @@ class CanvasEngine {
     this.showLabels = true;
 
     // Data state
+    this.proposals = [];
+    this.selectedProposals = new Set();
     this.shapes = []; // Array of shape objects
     this.selectedShapeId = null;
     this.hoveredShapeId = null;
@@ -53,10 +54,6 @@ class CanvasEngine {
     this.activeHandle = null;  // For resizing bbox or dragging polygon vertex
     this.dragStartImg = null;  // For moving entire shapes
     this.edgeSplitPoint = null; // Potential new vertex to insert into polygon
-
-    // Undo stack (snapshots of shapes)
-    this.undoStack = [];
-    this.maxUndo = 50;
 
     // Bind event handlers
     this._bindEvents();
@@ -138,15 +135,17 @@ class CanvasEngine {
     this.image = imgElement;
     this.imageWidth = imgElement?.naturalWidth || imgElement?.width || 0;
     this.imageHeight = imgElement?.naturalHeight || imgElement?.height || 0;
-    this.shapes = JSON.parse(JSON.stringify(initialShapes || []));
+    this.shapes = structuredClone(initialShapes);
     this.selectedShapeId = null;
-    this.polygonPoints = [];
-    this.bboxStartPoint = null;
-    this.activeHandle = null;
-    this.dragStartImg = null;
-    this.undoStack = [];
+    this.cancelGesture();
     if (imgElement) this.fitToScreen();
     else this.requestRender();
+  }
+
+  setProposals(proposals, selected) {
+    this.proposals = proposals;
+    this.selectedProposals = selected;
+    this.requestRender();
   }
 
   setClasses(classes, activeClassId) {
@@ -157,41 +156,29 @@ class CanvasEngine {
 
   setActiveTool(tool) {
     this.activeTool = tool;
+    this.requestRender();
+  }
+
+  get isEditing() {
+    return Boolean(this.bboxStartPoint || this.polygonPoints.length || this.activeHandle || this.dragStartImg);
+  }
+
+  cancelGesture() {
+    this.isMouseDown = false;
+    this.isPanning = false;
     this.polygonPoints = [];
     this.bboxStartPoint = null;
     this.activeHandle = null;
-    this.requestRender();
+    this.dragStartImg = null;
+    this.edgeSplitPoint = null;
   }
 
   getClassById(classId) {
     return this.classes.find(c => c.id === classId) || { name: (this.classes[0]?.name || 'Человек без оружия'), color: (this.classes[0]?.color || '#3b82f6') };
   }
 
-  pushUndoState() {
-    const snapshot = JSON.stringify(this.shapes);
-    this.undoStack.push(snapshot);
-    if (this.undoStack.length > this.maxUndo) {
-      this.undoStack.shift();
-    }
-  }
-
-  undo() {
-    if (this.undoStack.length > 0) {
-      const prev = this.undoStack.pop();
-      this.shapes = JSON.parse(prev);
-      this.selectedShapeId = null;
-      this.polygonPoints = [];
-      this.bboxStartPoint = null;
-      this.options.onShapeModified(this.shapes);
-      this.requestRender();
-      return true;
-    }
-    return false;
-  }
-
   deleteSelectedShape() {
     if (!this.selectedShapeId) return false;
-    this.pushUndoState();
     this.shapes = this.shapes.filter(s => s.id !== this.selectedShapeId);
     this.selectedShapeId = null;
     this.options.onShapeModified(this.shapes);
@@ -214,7 +201,6 @@ class CanvasEngine {
 
   pasteShape(shape) {
     if (!shape) return;
-    this.pushUndoState();
     const cloned = JSON.parse(JSON.stringify(shape));
     cloned.id = 'shape_' + crypto.randomUUID();
     const offset = 20; // small shift
@@ -408,7 +394,6 @@ class CanvasEngine {
       const hit = this.findHit(this.mouseImgX, this.mouseImgY, this.mouseScreenX, this.mouseScreenY);
       if (hit) {
         if (hit.type === 'bbox-handle') {
-          this.pushUndoState();
           this.activeHandle = {
             type: 'bbox-handle',
             handle: hit.handle,
@@ -416,25 +401,21 @@ class CanvasEngine {
             original: { x: hit.shape.x, y: hit.shape.y, w: hit.shape.width, h: hit.shape.height }
           };
         } else if (hit.type === 'poly-vertex') {
-          this.pushUndoState();
           this.activeHandle = {
             type: 'poly-vertex',
             index: hit.index,
             shape: hit.shape
           };
         } else if (hit.type === 'poly-edge') {
-          this.pushUndoState();
           hit.shape.points.splice(hit.insertIndex, 0, { x: Math.round(hit.point.x), y: Math.round(hit.point.y) });
           this.activeHandle = {
             type: 'poly-vertex',
             index: hit.insertIndex,
             shape: hit.shape
           };
-          this.options.onShapeModified(this.shapes);
         } else if (hit.type === 'shape-body') {
           this.selectedShapeId = hit.shape.id;
           this.options.onShapeSelected(hit.shape.id);
-          this.pushUndoState();
           this.dragStartImg = {
             x: this.mouseImgX,
             y: this.mouseImgY,
@@ -615,7 +596,6 @@ class CanvasEngine {
 
       // Only save if dimensions > 4px (filters out accidental clicks)
       if (width >= 4 && height >= 4) {
-        this.pushUndoState();
         const cls = this.getClassById(this.activeClassId);
         const clsName = cls ? cls.name : (this.classes[0]?.name || 'Человек без оружия');
         const clsColor = cls ? cls.color : (this.classes[0]?.color || '#3b82f6');
@@ -635,10 +615,9 @@ class CanvasEngine {
         };
         this.shapes.push(newShape);
         this.selectedShapeId = newShape.id;
-        this.options.onShapeCreated(newShape);
-        this.options.onShapeModified(this.shapes);
       }
       this.bboxStartPoint = null;
+      if (width >= 4 && height >= 4) this.options.onShapeModified(this.shapes);
       this.requestRender();
       return;
     }
@@ -671,7 +650,6 @@ class CanvasEngine {
       this.requestRender();
       return;
     }
-    this.pushUndoState();
     const cls = this.getClassById(this.activeClassId);
     const clsName = cls ? cls.name : (this.classes[0]?.name || 'Человек без оружия');
     const clsColor = cls ? cls.color : (this.classes[0]?.color || '#3b82f6');
@@ -689,7 +667,6 @@ class CanvasEngine {
     this.shapes.push(newShape);
     this.selectedShapeId = newShape.id;
     this.polygonPoints = [];
-    this.options.onShapeCreated(newShape);
     this.options.onShapeModified(this.shapes);
     this.requestRender();
   }
@@ -745,6 +722,19 @@ class CanvasEngine {
     this.shapes.forEach(shape => {
       this._drawShape(shape);
     });
+
+    if (this.proposals.length) {
+      ctx.save();
+      ctx.strokeStyle = '#a78bfa';
+      ctx.setLineDash([6, 4]);
+      for (const proposal of this.proposals) {
+        if (![proposal.x, proposal.y, proposal.width, proposal.height].every(Number.isFinite)) continue;
+        const pos = this.imageToScreen(proposal.x, proposal.y);
+        ctx.lineWidth = this.selectedProposals.has(proposal.id) ? 3 : 1.5;
+        ctx.strokeRect(pos.x, pos.y, proposal.width * this.scale, proposal.height * this.scale);
+      }
+      ctx.restore();
+    }
 
     // 3. Draw active in-progress shape
     if (this.activeTool === 'bbox' && this.bboxStartPoint && this.isMouseDown) {

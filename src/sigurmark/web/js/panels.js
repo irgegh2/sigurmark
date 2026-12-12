@@ -1,4 +1,4 @@
-import { DatasetExporter, escapeXml } from './exporter.js';
+import { getBounds, escapeXml } from './exporter.js';
 
 class ProjectPanels {
   constructor() {
@@ -7,40 +7,28 @@ class ProjectPanels {
     this.classListElem = document.getElementById('classList');
     this.fileItems = new Map();
     this.activeFile = null;
+    this.cropsGrid = document.getElementById('dossierCropsGrid');
+    this.cropObserver = null;
+  }
+
+  clearDossier(message) {
+    this.cropObserver?.disconnect();
+    this.cropObserver = null;
+    this.cropsGrid.replaceChildren();
+    document.getElementById('cropsCountBadge').textContent = '0 шт.';
+    document.getElementById('dossierSummaryText').textContent = message;
   }
 
   renderDossier(cur, engine) {
     if (!cur) return;
     const shapes = engine.shapes;
 
-    // 1. Update Threat Banner
-    const banner = document.getElementById('dossierThreatBanner');
-    const icon = document.getElementById('dossierThreatIcon');
-    const title = document.getElementById('dossierThreatTitle');
-
-    banner.className = `threat-banner ${cur.threat_status}`;
-    if (cur.threat_status === 'threat') {
-      icon.innerText = '🔴';
-      title.innerText = 'УГРОЗА: Обнаружен человек с оружием!';
-    } else if (cur.threat_status === 'warning') {
-      icon.innerText = '🟡';
-      title.innerText = 'ВНИМАНИЕ: Зафиксированы люди в кадре';
-    } else {
-      icon.innerText = '🟢';
-      title.innerText = 'ШТАТНО: Угроз не обнаружено';
-    }
-
-    // 2. Summary Text
-    const summaryElem = document.getElementById('dossierSummaryText');
-    if (summaryElem) {
-      summaryElem.innerText = cur.summary || (shapes.length > 0 ? `Всего объектов на кадре: ${shapes.length}.` : 'Кадр пуст.');
-    }
+    const summary = document.getElementById('dossierSummaryText');
+    summary.textContent = shapes.length ? `Объектов на кадре: ${shapes.length}.` : 'На кадре пока нет фигур.';
 
     // 3. User Notes
     const notesInput = document.getElementById('dossierNotesInput');
-    if (notesInput) {
-      notesInput.value = cur.user_notes || '';
-    }
+    if (notesInput && notesInput.value !== cur.user_notes) notesInput.value = cur.user_notes;
 
     // 4. Auto-Cropping Gallery
     const cropsGrid = document.getElementById('dossierCropsGrid');
@@ -48,23 +36,38 @@ class ProjectPanels {
     if (badge) badge.innerText = `${shapes.length} шт.`;
 
     if (!cropsGrid) return;
-    cropsGrid.innerHTML = '';
+    this.cropObserver?.disconnect();
+    this.cropObserver = null;
+    cropsGrid.replaceChildren();
 
     if (shapes.length === 0) {
       cropsGrid.innerHTML = `<div style="padding: 16px; text-align: center; color: var(--text-dim); font-size: 11px;">Разметьте человека или оружие для создания автоматических кропов</div>`;
       return;
     }
 
-    // Render crop thumbnail for every shape using canvas
-    shapes.forEach((shape, idx) => {
+    const image = engine.image;
+    const pending = new WeakMap();
+    const observer = new IntersectionObserver(entries => {
+      if (this.cropObserver !== observer) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const { bounds, thumbnail } = pending.get(entry.target);
+        const src = this.createCanvasCrop(bounds, image);
+        if (src) thumbnail.src = src;
+        observer.unobserve(entry.target);
+      }
+    }, { root: cropsGrid, rootMargin: '80px 0px' });
+    this.cropObserver = observer;
+
+    const cards = document.createDocumentFragment();
+    shapes.forEach(shape => {
       const cls = engine.getClassById(shape.classId);
-      const bounds = DatasetExporter.getBounds(shape);
+      const bounds = getBounds(shape);
 
       const card = document.createElement('div');
       card.className = 'crop-card';
       card.title = 'Кликните для выбора на холсте';
 
-      const cropDataUrl = this.createCanvasCrop(bounds, engine);
       const cname = shape.className || shape.label || shape.name || (cls ? cls.name : 'Объект');
       const color = (cls ? cls.color : null) || shape.color || '#3b82f6';
 
@@ -89,7 +92,7 @@ class ProjectPanels {
       const areaPx = (bounds.width * bounds.height).toLocaleString('ru-RU');
 
       card.innerHTML = `
-        <img class="crop-img-thumb" src="${cropDataUrl}" alt="${escapeXml(String(cname))}">
+        <img class="crop-img-thumb" alt="${escapeXml(String(cname))}">
         <div class="crop-info">
           <div class="crop-tag-pill ${tagType}">${tagLabel}</div>
           <div class="crop-title" style="color: ${/^#[a-f\d]{6}$/i.test(color) ? color : '#3b82f6'}">${escapeXml(String(cname))}</div>
@@ -102,12 +105,17 @@ class ProjectPanels {
         engine.selectShapeById(shape.id);
       });
 
-      cropsGrid.appendChild(card);
+      cards.appendChild(card);
+      if (image) {
+        pending.set(card, { bounds, thumbnail: card.querySelector('img') });
+        observer.observe(card);
+      }
     });
+    cropsGrid.appendChild(cards);
   }
 
-  createCanvasCrop(bounds, engine) {
-    if (!engine.image) return '';
+  createCanvasCrop(bounds, image) {
+    if (!image) return '';
     try {
       const offCanvas = document.createElement('canvas');
       const padX = Math.round(bounds.width * 0.1);
@@ -115,20 +123,20 @@ class ProjectPanels {
 
       const sx = Math.max(0, bounds.xmin - padX);
       const sy = Math.max(0, bounds.ymin - padY);
-      const sw = Math.min(engine.imageWidth - sx, bounds.width + padX * 2);
-      const sh = Math.min(engine.imageHeight - sy, bounds.height + padY * 2);
+      const sw = Math.min(image.naturalWidth - sx, bounds.width + padX * 2);
+      const sh = Math.min(image.naturalHeight - sy, bounds.height + padY * 2);
 
       offCanvas.width = 80;
       offCanvas.height = 80;
       const offCtx = offCanvas.getContext('2d');
-      offCtx.drawImage(engine.image, sx, sy, sw, sh, 0, 0, 80, 80);
+      offCtx.drawImage(image, sx, sy, sw, sh, 0, 0, 80, 80);
       return offCanvas.toDataURL('image/jpeg', 0.85);
     } catch (e) {
       return '';
     }
   }
 
-  renderFileList(images, filteredIndices, activeIndex, openFrame) {
+  renderFileList(images, filteredIndices, activeIndex, openFrame, restoreFrame) {
     const listElem = this.fileListElem;
     listElem.innerHTML = '';
     this.fileItems.clear();
@@ -140,42 +148,57 @@ class ProjectPanels {
       return;
     }
 
+    const rows = document.createDocumentFragment();
     filteredIndices.forEach(idx => {
       const img = images[idx];
-      const count = (img.shapes && img.shapes.length) || 0;
-      const isThreat = img.threat_status === 'threat';
+      const label = img.display_path || img.name;
 
       const item = document.createElement('div');
       item.className = `file-item ${idx === activeIndex ? 'active' : ''}`;
       item.dataset.index = idx;
 
-      let badgeClass = 'badge-unlabeled';
-      let badgeText = 'нет';
-      if (isThreat) {
-        badgeClass = 'badge-threat';
-        badgeText = `⚠️ ${count}`;
-      } else if (count > 0) {
-        badgeClass = 'badge-labeled';
-        badgeText = `+${count}`;
-      }
-
       item.innerHTML = `
         <div class="file-meta">
           <span style="font-size: 11px; font-family: monospace; color: var(--text-dim); min-width: 22px;">#${idx + 1}</span>
-          <span class="file-name" title="${escapeXml(img.name)}">${escapeXml(img.name)}</span>
+          <span class="file-name" title="${escapeXml(label)}">${escapeXml(label)}</span>
         </div>
-        <span class="file-badge ${badgeClass}">${badgeText}</span>
+        <span class="file-badge"></span>
       `;
-
-      item.addEventListener('click', () => {
-        openFrame(idx);
-      });
 
       this.fileItems.set(idx, item);
       if (idx === activeIndex) this.activeFile = item;
-      listElem.appendChild(item);
+      if (img.excluded) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn btn-sm';
+        button.textContent = 'Вернуть';
+        button.setAttribute('aria-label', `Вернуть кадр «${label}»`);
+        button.addEventListener('click', () => restoreFrame(img.id));
+        item.querySelector('.file-badge').replaceWith(button);
+      } else {
+        this.updateFrameBadge(idx, img);
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+        item.addEventListener('click', () => openFrame(img.id));
+        item.addEventListener('keydown', event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openFrame(img.id);
+          }
+        });
+      }
+      rows.appendChild(item);
     });
+    listElem.appendChild(rows);
+  }
 
+  updateFrameBadge(index, frame) {
+    const badge = this.fileItems.get(index)?.querySelector('.file-badge');
+    if (!badge) return;
+    const count = frame.shapes.length;
+    const threat = frame.threat_status === 'threat';
+    badge.className = `file-badge badge-${threat ? 'threat' : count ? 'labeled' : 'unlabeled'}`;
+    badge.textContent = threat ? `⚠️ ${count}` : count ? `+${count}` : 'нет';
   }
 
   highlightActiveFile(index) {
@@ -185,14 +208,20 @@ class ProjectPanels {
     this.activeFile = item;
     if (item) {
       item.classList.add('active');
-      item.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      item.scrollIntoView({ block: 'nearest' });
     }
   }
 
   updateFilterPillCounts(images) {
-    const total = images.length;
-    const threat = images.filter(i => i.threat_status === 'threat').length;
-    const labeled = images.filter(i => i.shapes && i.shapes.length > 0).length;
+    let total = 0;
+    let threat = 0;
+    let labeled = 0;
+    for (const frame of images) {
+      if (frame.excluded) continue;
+      total++;
+      if (frame.threat_status === 'threat') threat++;
+      if (frame.shapes.length) labeled++;
+    }
     const unlabeled = total - labeled;
 
     const pAll = document.querySelector('.filter-pill[data-filter="all"]');
@@ -200,13 +229,14 @@ class ProjectPanels {
     const pLab = document.querySelector('.filter-pill[data-filter="labeled"]');
     const pUnl = document.querySelector('.filter-pill[data-filter="unlabeled"]');
 
+    document.querySelector('.filter-pill[data-filter="excluded"]').textContent = `Исключено (${images.length - total})`;
     if (pAll) pAll.innerText = `Все (${total})`;
     if (pThr) pThr.innerText = `Угрозы (${threat})`;
     if (pLab) pLab.innerText = `Размечено (${labeled})`;
-    if (pUnl) pUnl.innerText = `Пусто (${unlabeled})`;
+    if (pUnl) pUnl.innerText = `Без фигур (${unlabeled})`;
   }
 
-  renderObjectsList(engine) {
+  renderObjectsList(engine, deleteShape) {
     const listElem = this.objectsListElem;
     listElem.innerHTML = '';
     const shapes = engine.shapes;
@@ -243,8 +273,7 @@ class ProjectPanels {
 
       item.addEventListener('click', (e) => {
         if (e.target.closest('.btn-delete-obj')) {
-          engine.selectedShapeId = shape.id;
-          engine.deleteSelectedShape();
+          deleteShape(shape.id);
           return;
         }
         engine.selectShapeById(shape.id);

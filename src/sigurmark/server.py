@@ -18,9 +18,9 @@ from .contracts import MAX_VIDEO_BYTES, MigrationInput, RequestError, extraction
 from .paths import BRANDING, DEMO_IMAGES, DEMO_VIDEO, WEB, installation_paths, model_asset
 from .storage import Storage
 from .projects.store import ProjectConflict, ProjectStore
-from .services.media import VideoError, VideoFiles
+from .services.media import MAX_IMAGE_BYTES, VideoError, VideoFiles
 from .services.exports import DossierExporter, ExportInputError
-from .services.inference import InferenceService
+from .services.inference import InferenceError, InferenceService
 from .services.jobs import ProjectJobs
 from .projects.drafts import ProjectDrafts
 from .projects.migration import LegacyMigration
@@ -94,12 +94,33 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._handle_project_draft()
             return
 
+        if path == '/api/ai/capabilities':
+            self._send_json(self.server.inference.capabilities())
+            return
+
+        if path == '/api/export/capabilities':
+            self._send_json({'rar': self.server.exporter.rar_available()})
+            return
+
         if path == '/api/demo':
             self._handle_demo_api()
             return
 
         if path == '/api/video/demo_load':
             self._run_job(self._handle_video_demo_load)
+            return
+
+        if path.startswith('/frames/'):
+            identity = path[len('/frames/'):]
+            try:
+                with self.projects.media_lock:
+                    asset = self.projects.resolve_frames([identity]).get(identity)
+                    if asset and asset.is_file():
+                        self._serve_file(asset)
+                    else:
+                        self.send_error(404)
+            except ValueError:
+                self.send_error(404)
             return
 
         for prefix, directory in (('/extracted_frames/', self.storage.project.frames),
@@ -150,11 +171,15 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({'status': 'error', 'message': 'Некорректный размер запроса.'}, 400)
             return
 
-        if path == '/api/video/upload':
-            if content_length > MAX_VIDEO_BYTES:
-                self._send_json({'status': 'error', 'message': 'Видео превышает 16 ГиБ.'}, 413)
+        if path in ('/api/media/import', '/api/video/upload'):
+            kind = 'video' if path == '/api/video/upload' else self.headers.get('X-Media-Kind')
+            if kind not in ('image', 'video'):
+                self._send_json({'status': 'error', 'message': 'Укажите тип файла.'}, 400)
+            elif content_length > (MAX_IMAGE_BYTES if kind == 'image' else MAX_VIDEO_BYTES):
+                size = '64 МиБ' if kind == 'image' else '16 ГиБ'
+                self._send_json({'status': 'error', 'message': f'Файл превышает {size}.'}, 413)
             else:
-                self._run_job(self._handle_video_upload, content_length)
+                self._run_job(self._handle_media_import, kind, content_length)
             return
 
         try:
@@ -183,6 +208,10 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             return
 
         # 2. Extract frames
+        if path == '/api/video/select':
+            self._run_job(self._handle_video_select, body)
+            return
+
         if path == '/api/video/extract':
             self._run_job(self._handle_video_extract, body)
             return
@@ -206,14 +235,18 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._run_job(self._handle_ai_detect_batch, body)
             return
 
+        if path == '/api/ai/proposals':
+            self._run_job(self._handle_ai_proposals, body)
+            return
+
         # 4. Purge empty frames
         if path == '/api/frames/purge_empty':
             self._handle_purge_empty(body)
             return
 
         # 5. Strict Dossier Export (ZIP / RAR + PDF / TXT)
-        if path == '/api/export_dossier':
-            self._run_job(self._handle_export_dossier, body)
+        if path in ('/api/export_dossier', '/api/export'):
+            self._run_job(self._handle_export_dossier, body, path == '/api/export')
             return
 
         self.send_error(404, "Endpoint not found")
@@ -274,44 +307,59 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
 
     # --- Video Pipeline Handlers ---
 
-    def _allow_video_replacement(self):
-        if not self._allow_local_request():
-            self._send_json({'status': 'error', 'message': 'Видео доступно из окна SigurMark.'}, 403)
-            return False
-        try:
-            if not self.projects.has_annotations():
-                return True
-        except (OSError, ValueError):
-            self._send_json({'status': 'error', 'message': 'Не удалось проверить сохранённый проект.'}, 500)
-            return False
-        self._send_json({'status': 'error', 'message': 'Сначала сбросьте текущий проект, чтобы заменить видео или кадры.'}, 409)
-        return False
+    def _import_revision(self):
+        value = self.headers.get('X-Project-Revision')
+        return {'revision': value or None} if value is not None else None
 
-    def _handle_video_upload(self, content_length):
-        if self._allow_video_replacement():
-            filename = unquote(self.headers.get('X-File-Name', 'uploaded_video.mp4'))
-            self._import_video(self.rfile, content_length, filename)
+    def _handle_media_import(self, kind, content_length):
+        filename = unquote(self.headers.get('X-File-Name', 'uploaded_video.mp4'))
+        display_path = unquote(self.headers.get('X-Relative-Path', ''))[:2048]
+        if kind == 'video':
+            self._import_video(self.rfile, content_length, filename, self._import_revision(), display_path)
+            return
+        try:
+            with self.server.media.stage_image(self.rfile, content_length, filename, display_path) as (staged, frame):
+                added, revision = self.projects.add_image(staged, frame, self._import_revision())
+        except ProjectConflict as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 409)
+        except VideoError as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 400)
+        except (OSError, ValueError):
+            self._send_json({'status': 'error', 'message': 'Не удалось сохранить изображение в проекте.'}, 500)
+        else:
+            self._send_json({'status': 'ok', 'frame': added, 'revision': revision})
 
     def _handle_video_demo_load(self):
-        if not self._allow_video_replacement():
-            return
-        demo_path = DEMO_VIDEO
         try:
-            with demo_path.open('rb') as source:
-                self._import_video(source, demo_path.stat().st_size, demo_path.name)
+            with DEMO_VIDEO.open('rb') as source:
+                self._import_video(source, DEMO_VIDEO.stat().st_size, DEMO_VIDEO.name, self._import_revision())
         except OSError:
             self._send_json({'status': 'error', 'message': 'Не удалось прочитать демо-видео.'}, 404)
 
-    def _import_video(self, source, length, filename):
+    def _import_video(self, source, length, filename, request, display_path=''):
         try:
             with self.server.media.stage_upload(source, length, filename) as (staged, metadata):
-                video, revision = self.projects.replace_video(staged, metadata)
+                if display_path:
+                    metadata['display_path'] = display_path
+                video, revision = self.projects.add_video(staged, metadata, request)
         except ProjectConflict as error:
             self._send_json({'status': 'error', 'message': str(error)}, 409)
         except VideoError as error:
             self._send_json({'status': 'error', 'message': str(error)}, 400)
         except (OSError, ValueError):
             self._send_json({'status': 'error', 'message': 'Не удалось сохранить видео в проекте.'}, 500)
+        else:
+            self._send_json({'status': 'ok', 'video': video, 'revision': revision})
+
+    def _handle_video_select(self, body):
+        try:
+            video, revision = self.projects.select_video(body.get('source_id'), body)
+        except ProjectConflict as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 409)
+        except ValueError as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 400)
+        except OSError:
+            self._send_json({'status': 'error', 'message': 'Не удалось выбрать видео.'}, 500)
         else:
             self._send_json({'status': 'ok', 'video': video, 'revision': revision})
 
@@ -373,13 +421,12 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
         self._send_json({'status': 'ok', 'chosen_path': chosen if chosen else None})
 
     def _handle_video_extract(self, body):
-        if not self._allow_video_replacement():
-            return
         try:
             count = extraction_count(body)
-            source = self.projects.source_video()
+            source_id, source = self.projects.video_source(body.get('source_id'), for_extraction=True)
             with self.server.media.stage_frames(source, count) as (frames, staged):
-                revision = self.projects.save_extraction(frames, staged, source)
+                images, active, revision = self.projects.add_extracted_frames(
+                    frames, staged, source_id, source, body if 'revision' in body else None)
         except RequestError as error:
             self._send_json({'status': 'error', 'message': str(error)}, error.status)
         except ProjectConflict as error:
@@ -390,14 +437,44 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({'status': 'error', 'message': 'Не удалось записать извлечённые кадры.'}, 500)
         else:
             self._send_json({'status': 'ok', 'total_extracted': len(frames),
-                             'frames': frames, 'revision': revision})
+                             'frames': images, 'activeFrameId': active, 'revision': revision})
 
     # --- AI Weapon & Threat Detection Handlers ---
+
+    def _handle_ai_proposals(self, body):
+        identity = body.get('frame_id')
+        if not isinstance(identity, str) or not identity:
+            self._send_json({'message': 'Укажите идентификатор кадра.'}, 400)
+            return
+        try:
+            image, version = self.projects.proposal_input(identity)
+            result = self.server.inference.detect_image(image)
+            _, current = self.projects.proposal_input(identity)
+            if version != current:
+                raise ProjectConflict('Кадр изменился во время авторазметки.')
+        except ProjectConflict as error:
+            self._send_json({'message': str(error)}, 409)
+        except InferenceError as error:
+            self._send_json({'message': str(error)}, 422)
+        except (OSError, ValueError):
+            self._send_json({'message': 'Не удалось прочитать кадр для авторазметки.'}, 500)
+        else:
+            self._send_json({'frame_id': identity, 'frame_version': version,
+                             'proposals': result['shapes'], 'model': result['model']})
 
     def _handle_ai_detect(self, body):
         frame_name = body.get('frame_name', '')
         try:
-            result = self.server.inference.detect(frame_name)
+            frame_id = body.get('frame_id')
+            if frame_id is None:
+                result = self.server.inference.detect(frame_name)
+            elif isinstance(frame_id, str):
+                image = self.projects.resolve_frames([frame_id]).get(frame_id)
+                result = self.server.inference.detect_image(image) if image and image.is_file() else None
+            else:
+                raise ValueError('Некорректный идентификатор кадра.')
+        except InferenceError as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 422)
         except ValueError as error:
             self._send_json({'status': 'error', 'message': str(error)}, 400)
         else:
@@ -408,7 +485,17 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
 
     def _handle_ai_detect_batch(self, body):
         try:
-            results = self.server.inference.detect_batch(frame_names(body))
+            if 'frame_ids' in body:
+                ids = body['frame_ids']
+                if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+                    raise ValueError('Ожидается список идентификаторов кадров.')
+                assets = self.projects.resolve_frames(ids)
+                results = {identity: self.server.inference.detect_image(path)
+                           for identity, path in assets.items() if path.is_file()}
+            else:
+                results = self.server.inference.detect_batch(frame_names(body))
+        except InferenceError as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 422)
         except ValueError as error:
             self._send_json({'status': 'error', 'message': str(error)}, 400)
         else:
@@ -430,12 +517,15 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             'frames': kept_frames
         })
 
-    def _handle_export_dossier(self, body):
+    def _handle_export_dossier(self, body, selected=False):
         if not self._allow_local_request():
             self._send_json({'status': 'error', 'message': 'Экспорт доступен из окна SigurMark.'}, 403)
             return
         try:
-            archive, result = self.server.exporter.create(body)
+            method = self.server.exporter.create_selection if selected else self.server.exporter.create
+            archive, result = method(body)
+        except ProjectConflict as error:
+            self._send_json({'status': 'error', 'message': str(error)}, 409)
         except ExportInputError as error:
             self._send_json({'status': 'error', 'message': str(error)}, 400)
         except (OSError, ValueError) as error:

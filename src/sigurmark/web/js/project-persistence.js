@@ -58,10 +58,14 @@ class ProjectPersistence {
       pending.full = structuredClone(this.snapshot());
       pending.frames.clear();
       delete pending.activeFrameId;
-    } else if (change.frameId) {
-      pending.frames.set(change.frameId, { ...pending.frames.get(change.frameId), ...change.fields });
-    } else if ('activeFrameId' in change) {
-      pending.activeFrameId = change.activeFrameId;
+      delete pending.palette;
+    } else {
+      const frames = change.frameId ? [{ id: change.frameId, fields: change.fields }] : change.frames || [];
+      for (const { id, fields } of frames) {
+        pending.frames.set(id, { ...pending.frames.get(id), ...fields });
+      }
+      if ('activeFrameId' in change) pending.activeFrameId = change.activeFrameId;
+      if (change.palette) pending.palette = change.palette;
     }
     this.onStatus('Сохранение…');
     this.updateJournal();
@@ -123,12 +127,14 @@ class ProjectPersistence {
     return true;
   }
 
-  prepareRequest({ full, frames, activeFrameId }) {
+  prepareRequest({ full, frames, activeFrameId, palette }) {
     const details = full ? {
       ...full,
+      ...palette,
       images: full.images.map(frame => frames.has(frame.id) ? { ...frame, ...frames.get(frame.id) } : frame),
       activeFrameId: activeFrameId === undefined ? full.activeFrameId : activeFrameId
     } : {
+      ...palette,
       frames: Array.from(frames, ([id, changes]) => ({ id, changes })),
       activeFrameId
     };

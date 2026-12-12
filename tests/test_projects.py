@@ -90,10 +90,15 @@ class ProjectStoreTests(unittest.TestCase):
             staged = Path(scratch) / 'frames'
             staged.mkdir()
             (staged / old.name).write_bytes(b'new frame')
+            source = self.workspace.video / 'source_video.mp4'
+            source.write_bytes(b'old source')
+            self.store.save({'images': [{'id': 'old', 'name': old.name}]})
             with patch.object(self.store.database, 'write', side_effect=OSError('disk error')):
                 with self.assertRaises(OSError):
-                    self.store.save_extraction([{'id': 'frame_1', 'name': old.name}], staged, None)
+                    self.store.add_extracted_frames([{'id': 'frame_1', 'name': old.name}],
+                                                    staged, 'source_video', source)
             self.assertEqual(old.read_bytes(), b'old frame')
+            self.assertEqual(self.store.load()['project']['images'][0]['id'], 'old')
 
     def test_failed_reset_keeps_project_files(self):
         old = self.workspace.frames / self.frame['name']
@@ -171,6 +176,36 @@ class ProjectStoreTests(unittest.TestCase):
             })
         self.assertEqual(self.store.load(), before)
 
+    def test_exclusion_and_class_reassignment_keep_files_and_other_frame_fields(self):
+        first = {**self.frame, 'id': 'first', 'shapes': [{'id': 'manual', 'classId': 'a'}]}
+        second = {'id': 'second', 'name': 'frame_0002.jpg', 'shapes': [], 'user_notes': 'Соседний кадр'}
+        classes = [{'id': 'a', 'name': 'Старый'}, {'id': 'b', 'name': 'Новый'}]
+        media = self.workspace.frames / first['name']
+        media.write_bytes(b'image')
+        revision = self.store.save({'images': [first, second], 'classes': classes, 'activeFrameId': 'first'})
+        excluded = {
+            'revision': revision, 'activeFrameId': 'second', 'classes': classes[1:], 'activeClassId': 'b',
+            'frames': [{'id': 'first', 'changes': {'excluded': True, 'shapes': [{'id': 'manual', 'classId': 'b'}]}}],
+        }
+        with self.assertRaises(ProjectConflict):
+            self.store.patch({**excluded, 'activeFrameId': 'first'})
+        self.assertEqual(self.store.load()['revision'], revision)
+        revision = self.store.patch(excluded)
+        state = self.open().load()['project']
+        self.assertEqual(state['classes'], classes[1:])
+        self.assertEqual(state['activeFrameId'], 'second')
+        self.assertTrue(state['images'][0]['excluded'])
+        self.assertEqual(state['images'][0]['user_notes'], first['user_notes'])
+        self.assertEqual(state['images'][1]['user_notes'], second['user_notes'])
+        self.assertTrue(media.is_file())
+        with self.assertRaisesRegex(ValueError, 'Исключённый кадр'):
+            self.store.export_media([first])
+        self.store.patch({
+            'revision': revision, 'activeFrameId': 'first', 'classes': classes, 'activeClassId': 'a',
+            'frames': [{'id': 'first', 'changes': {'excluded': False, 'shapes': first['shapes']}}],
+        })
+        self.assertEqual(self.store.export_media([first]), ([(media, None)], {}))
+
     def test_existing_database_gains_stable_ids_without_losing_legacy_edits(self):
         with sqlite3.connect(self.workspace.database) as connection:
             connection.execute('CREATE TABLE project (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)')
@@ -213,7 +248,13 @@ class ProjectStoreTests(unittest.TestCase):
         old = self.workspace.frames / self.frame['name']
         old.write_bytes(b'old frame')
         (staged / old.name).write_bytes(b'new frame')
-        revision = self.store.save_extraction([{'id': 'frame', 'name': old.name}], staged, None)
+        self.store._mark_media_change(scratch, 'extract')
+        self.workspace.frames.rename(scratch / 'previous_frames')
+        staged.rename(self.workspace.frames)
+        with self.store.database.transaction(write=True) as connection:
+            revision = self.store._write(connection, {
+                'images': [{'id': 'frame', 'name': old.name}], 'media_commit': scratch.name,
+            })
         revision = self.store.save({'images': [{'id': 'frame', 'name': old.name}],
                                     'revision': revision}, require_revision=True)
         interrupted = self.workspace.workspace / '.reset-interrupted'
@@ -244,9 +285,9 @@ class ProjectStoreTests(unittest.TestCase):
         with TemporaryDirectory(dir=self.workspace.workspace) as scratch:
             staged = Path(scratch) / 'source_video_new.mp4'
             staged.write_bytes(b'new source')
-            with patch.object(self.store.database, 'write', side_effect=OSError('disk error')):
+            with patch.object(self.store.database, 'write_metadata', side_effect=OSError('disk error')):
                 with self.assertRaises(OSError):
-                    self.store.replace_video(staged, {'source_name': staged.name})
+                    self.store.add_video(staged, {'source_name': staged.name, 'source_id': 'source_video_new'})
             self.assertTrue(staged.is_file())
             self.assertFalse((self.workspace.video / staged.name).exists())
         self.assertEqual(self.open().source_video(), source)

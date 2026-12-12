@@ -1,6 +1,9 @@
 """Persistence for the active annotation project."""
 
+from contextlib import contextmanager
+from hashlib import sha256
 import json
+import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,10 +12,15 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from .database import ProjectDatabase
+from ..services.media import IMAGE_FORMATS
 from ..storage import write_json
 
 
-EDITABLE_FRAME_FIELDS = {'shapes', 'user_notes', 'threat_status', 'summary'}
+EDITABLE_FRAME_FIELDS = {'shapes', 'user_notes', 'threat_status', 'summary', 'excluded', 'automation'}
+REVIEW_STATES = ('proposals', 'empty', 'error', 'reviewed')
+FRAME_REPLACEMENT_CONFLICT = (
+    'У кадров этого видео есть разметка, заметки, исключения или результаты проверки. Они сохранены.'
+)
 
 
 class ProjectConflict(ValueError):
@@ -50,6 +58,7 @@ class ProjectStore:
             raise ValueError('Файл проекта имеет неподдерживаемый формат.')
         for item in data.get('images', []):
             if (not isinstance(item, dict) or not isinstance(item.get('shapes', []), list)
+                    or not isinstance(item.get('excluded', False), bool)
                     or any(not isinstance(shape, dict) for shape in item.get('shapes', []))):
                 raise ValueError('Некорректные данные кадра.')
             ProjectStore.frame_name(item)
@@ -59,9 +68,47 @@ class ProjectStore:
         metadata = self.media.legacy_metadata() if legacy else data['video']
         return metadata, self.media.source(metadata, legacy=legacy)
 
-    def source_video(self):
+    def _video_records(self, data):
+        if 'videos' in data:
+            return data['videos']
+        metadata, file = self._video_for(data)
+        if not metadata and not file:
+            return []
+        video = {**(metadata or {})}
+        if file:
+            video['source_name'] = file.name
+            video['original_filename'] = video.get('original_filename') or file.name
+        video['source_id'] = video.get('source_id') or Path(video.get('source_name') or 'source_video').stem
+        return [video]
+
+    def _active_source(self, data, videos):
+        active = (data.get('video') or {}).get('source_id')
+        return next((video for video in videos if video['source_id'] == active), videos[-1] if videos else None)
+
+    def video_source(self, source_id=None, *, for_extraction=False):
         with self.database.transaction() as connection:
-            return self._video_for(self.database.metadata(connection))[1]
+            current = self.database.metadata(connection) or {}
+            videos = self._video_records(current)
+            selected = (next((video for video in videos if video['source_id'] == source_id), None)
+                        if source_id is not None else self._active_source(current, videos))
+            if selected is None:
+                return None, None
+            if for_extraction:
+                frames = (self.database.read(connection) or {}).get('images', [])
+                legacy_id = selected['source_id'] if 'videos' not in current else None
+                related = [frame for frame in frames
+                           if self._frame_kind(frame, frame['name']) == 'video'
+                           and frame.get('source_id', legacy_id) == selected['source_id']]
+                if self._has_frame_edits(related):
+                    raise ProjectConflict(FRAME_REPLACEMENT_CONFLICT)
+            return selected['source_id'], self._video_path(selected, current)
+
+    def source_video(self):
+        return self.video_source()[1]
+
+    def _video_path(self, video, current):
+        # Only the single-source layout may have a file without a stored name.
+        return self.media.source(video, legacy='videos' not in current and 'video' not in current)
 
     @staticmethod
     def frame_name(item):
@@ -71,41 +118,162 @@ class ProjectStore:
             raise ValueError('В проекте указан некорректный файл кадра.')
         return name
 
-    def _frame(self, item, index):
+    def _frame_kind(self, item, name):
+        kind = item.get('source_kind')
+        if kind in ('video', 'image', 'demo'):
+            return kind
+        if not (self.workspace.frames / name).is_file() and (self.demo_directory / name).is_file():
+            return 'demo'
+        return 'video'
+
+    @staticmethod
+    def _managed_id(value):
+        if not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{32}', value):
+            raise ValueError('Некорректный идентификатор файла.')
+        return value
+
+    def frame_asset(self, item):
+        name = self.frame_name(item)
+        kind = self._frame_kind(item, name)
+        if kind == 'image':
+            suffix = item.get('image_suffix')
+            if suffix not in IMAGE_FORMATS.values():
+                raise ValueError('Неизвестный формат импортированного изображения.')
+            return self.workspace.frames / (self._managed_id(item.get('id')) + suffix)
+        if kind == 'demo':
+            return self.demo_directory / name
+        if 'media_batch' in item:
+            return self.workspace.frames / self._managed_id(item['media_batch']) / name
+        return self.workspace.frames / name
+
+    def _frame(self, item, index, legacy_video=None):
         name = self.frame_name(item)
         if not isinstance(item.get('shapes', []), list):
             raise ValueError('Список объектов на кадре повреждён.')
-        kind = item.get('source_kind')
-        if kind not in ('video', 'demo'):
-            demo = self.demo_directory / name
-            kind = 'demo' if not (self.workspace.frames / name).is_file() and demo.is_file() else 'video'
-        folder, route = ((self.demo_directory, '/demo_dataset/') if kind == 'demo'
-                         else (self.workspace.frames, '/extracted_frames/'))
-        return {
-            **item,
-            'id': item.get('id') or f'{kind}:{name}',
-            'sequence_idx': item.get('sequence_idx', index),
-            'source_kind': kind,
-            'url': route + quote(name),
-            'missing_media': not (folder / name).is_file(),
+        kind = self._frame_kind(item, name)
+        frame_id = item.get('id') or f'{kind}:{name}'
+        if kind == 'image' or 'media_batch' in item:
+            url = '/frames/' + quote(frame_id, safe='')
+        else:
+            route = '/demo_dataset/' if kind == 'demo' else '/extracted_frames/'
+            url = route + quote(name, safe='')
+        frame = {
+            **item, 'id': frame_id, 'sequence_idx': item.get('sequence_idx', index),
+            'source_kind': kind, 'url': url, 'missing_media': not self.frame_asset(item).is_file(),
         }
+        if legacy_video and kind == 'video' and 'source_id' not in frame:
+            frame['source_id'] = legacy_video['source_id']
+        return frame
+
+    def resolve_frames(self, ids):
+        with self.database.transaction() as connection:
+            return {identity: self.frame_asset(frame)
+                    for identity in ids if (frame := self.database.frame(connection, identity)) is not None}
+
+    def proposal_input(self, identity):
+        with self.database.transaction() as connection:
+            frame = self.database.frame(connection, identity)
+            if frame is None or frame.get('excluded'):
+                raise ProjectConflict('Кадр больше не входит в рабочую выборку.')
+            version = sha256(json.dumps([
+                identity, frame.get('media_batch'), frame.get('shapes', []),
+            ], sort_keys=True).encode()).hexdigest()
+            return self.frame_asset(frame), version
+
+    def export_selection(self, ids, revision, include_video):
+        with self.database.transaction() as connection:
+            project = self.database.metadata(connection) or {}
+            self._require_revision(project, {'revision': revision})
+            selected, warnings, sources = [], [], {}
+            videos = {video['source_id']: video for video in self._video_records(project)} if include_video else {}
+            legacy = next(iter(videos.values()), None) if 'videos' not in project else None
+            for identity in ids:
+                frame = self.database.frame(connection, identity)
+                if frame is None or frame.get('excluded'):
+                    warnings.append(f'Кадр {identity} исключён или отсутствует.')
+                    continue
+                label = frame.get('display_path') or frame['name']
+                source = self.frame_asset(frame)
+                if not source.is_file():
+                    warnings.append(f'Файл кадра «{label}» недоступен.')
+                    continue
+                source_id = None
+                if include_video and self._frame_kind(frame, frame['name']) == 'video':
+                    source_id = frame.get('source_id') or (legacy['source_id'] if legacy else None)
+                    if source_id and source_id not in sources:
+                        video = videos.get(source_id)
+                        video_path = self._video_path(video, project) if video else None
+                        if video_path is None:
+                            warnings.append(f'Исходное видео «{(video or {}).get("original_filename", source_id)}» недоступно.')
+                        sources[source_id] = video_path
+                    elif not source_id:
+                        warnings.append(f'Исходное видео кадра «{label}» недоступно.')
+                selected.append((frame, source, source_id))
+            return selected, project.get('classes', []), sources, warnings
+
+    def export_media(self, frames):
+        with self.database.transaction() as connection:
+            current = self.database.metadata(connection) or {}
+            videos = {video['source_id']: video for video in self._video_records(current)}
+            legacy = next(iter(videos.values()), None) if 'videos' not in current else None
+            assets, sources = [], {}
+            for entry in frames:
+                if not isinstance(entry, dict):
+                    raise ValueError('Некорректные данные кадра для экспорта.')
+                identity = entry.get('id')
+                saved = self.database.frame(connection, identity) if isinstance(identity, str) else None
+                if saved is None and (entry.get('source_kind') == 'image' or 'media_batch' in entry):
+                    raise ValueError('Кадр больше не входит в проект.')
+                frame = saved or entry
+                if frame.get('excluded'):
+                    raise ValueError('Исключённый кадр не входит в экспорт.')
+                path = self.frame_asset(frame)
+                if not path.is_file():
+                    raise ValueError(f'Файл кадра «{frame["name"]}» недоступен. Архив не создан.')
+                source_id = (frame.get('source_id') or (legacy['source_id'] if legacy else None)
+                             if self._frame_kind(frame, frame['name']) == 'video' else None)
+                if source_id and source_id not in sources:
+                    source = videos.get(source_id)
+                    video_path = self._video_path(source, current) if source else None
+                    if video_path is None:
+                        name = source.get('original_filename', source_id) if source else source_id
+                        raise ValueError(f'Исходное видео «{name}» недоступно. Архив не создан.')
+                    sources[source_id] = video_path
+                assets.append((path, source_id))
+            return assets, sources
+
+    def _fallback_frames(self):
+        return [self._frame({'name': path.name}, index)
+                for index, path in enumerate(sorted(self.workspace.frames.glob('frame_*.jpg')), 1)]
+
+    def _ensure_current(self, connection):
+        current = self.database.metadata(connection)
+        if current is None:
+            images = self._fallback_frames()
+            if images:
+                self.database.write(connection, {'images': images})
+                current = self.database.metadata(connection)
+        return current or {}
 
     def load(self):
         with self.media_lock, self.database.transaction() as connection:
             data = self.database.read(connection)
-            video, source = self._video_for(data)
+            videos = self._video_records(data or {})
+            selected = self._active_source(data or {}, videos)
+            source = self._video_path(selected, data or {}) if selected else None
             if data and data.get('reset') and not source:
                 return {'project': None, 'revision': data['revision']}
             if data is None:
-                # Older versions could extract images without writing their list.
-                images = [{'name': path.name} for path in sorted(self.workspace.frames.glob('frame_*.jpg'))]
+                images = self._fallback_frames()
                 if not images and not source:
                     return {'project': None, 'revision': None}
                 data = {'images': images}
+            legacy = selected if 'videos' not in data else None
             restored = {
                 **{key: value for key, value in data.items() if key != 'media_commit'},
-                'images': [self._frame(item, index) for index, item in enumerate(data['images'], 1)],
-                'video': {**video, 'local_path': str(source)} if source and video else None,
+                'images': [self._frame(item, index, legacy) for index, item in enumerate(data['images'], 1)],
+                'video': {**selected, 'local_path': str(source) if source else None} if selected else None,
+                'videos': videos,
             }
             return {'project': restored, 'revision': data.get('revision')}
 
@@ -123,11 +291,11 @@ class ProjectStore:
                 return current['revision']
             if require_revision:
                 self._require_revision(current, data)
-            internal = {'reset', 'video', 'project_id', 'requestId', 'last_request_id', 'media_commit'}
+            internal = {'reset', 'video', 'videos', 'project_id', 'requestId', 'last_request_id', 'media_commit'}
             snapshot = {key: value for key, value in data.items() if key not in internal}
             if current.get('project_id'):
                 snapshot['project_id'] = current['project_id']
-            for field in ('video', 'media_commit'):
+            for field in ('video', 'videos', 'media_commit'):
                 if field in current:
                     snapshot[field] = current[field]
             if request_id:
@@ -157,11 +325,24 @@ class ProjectStore:
             if request_id and request_id == current.get('last_request_id'):
                 return current['revision']
             self._require_revision(current, data)
+            if 'classes' in data:
+                classes = data['classes']
+                if not isinstance(classes, list) or not classes or any(
+                    not isinstance(item, dict) or not isinstance(item.get('id'), str)
+                    or not isinstance(item.get('name'), str) for item in classes
+                ):
+                    raise ValueError('Некорректный список классов.')
+                ids = {item['id'] for item in classes}
+                active = data.get('activeClassId')
+                if len(ids) != len(classes) or not isinstance(active, str) or active not in ids:
+                    raise ValueError('Некорректный активный класс.')
+                current.update(classes=classes, activeClassId=active)
             for entry in data.get('frames', []):
                 self._patch_frame(connection, entry)
             if 'activeFrameId' in data:
                 active = data['activeFrameId']
-                if active is not None and (not isinstance(active, str) or not self.database.frame(connection, active)):
+                frame = self.database.frame(connection, active) if isinstance(active, str) else None
+                if active is not None and (not frame or frame.get('excluded')):
                     raise ProjectConflict('Выбранный кадр больше недоступен.')
                 current['activeFrameId'] = active
             current['revision'] = uuid4().hex
@@ -178,6 +359,14 @@ class ProjectStore:
         for key, value in changes.items():
             if key == 'shapes':
                 valid = isinstance(value, list) and all(isinstance(shape, dict) for shape in value)
+            elif key == 'excluded':
+                valid = isinstance(value, bool)
+            elif key == 'automation':
+                valid = value is None or (
+                    isinstance(value, dict) and value.get('status') in REVIEW_STATES
+                    and isinstance(value.get('proposals', []), list)
+                    and all(isinstance(item, dict) for item in value.get('proposals', []))
+                )
             else:
                 valid = isinstance(value, str)
             if not valid:
@@ -190,61 +379,117 @@ class ProjectStore:
         self.database.update_frame(connection, {**frame, **changes})
 
     @staticmethod
-    def _has_annotations(current):
-        return any(isinstance(frame, dict) and (frame.get('shapes') or frame.get('user_notes'))
-                   for frame in current.get('images', []))
+    def _has_frame_edits(frames):
+        for frame in frames:
+            if frame.get('shapes') or frame.get('user_notes') or frame.get('excluded'):
+                return True
+            automation = frame.get('automation')
+            if isinstance(automation, dict) and (automation.get('proposals') or automation.get('status') == 'reviewed'):
+                return True
+        return False
 
-    def has_annotations(self):
-        with self.database.transaction() as connection:
-            return self._has_annotations(self.database.read(connection) or {})
-
-    @staticmethod
-    def _without_frames(current):
-        return {'classes': current.get('classes', []), 'activeClassId': current.get('activeClassId'),
-                'images': [], 'activeFrameId': None}
-
-    def replace_video(self, staged_path, metadata):
-        installed_path = self.workspace.video / staged_path.name
-        moved = False
-        try:
-            with self.database.transaction(write=True) as connection:
-                current = self.database.read(connection) or {}
-                if self._has_annotations(current):
-                    raise ProjectConflict('Сначала завершите разметку и сбросьте текущий проект.')
-                staged_path.rename(installed_path)
-                moved = True
-                revision = self._write(connection, {
-                    **self._without_frames(current), 'video': metadata,
-                    'media_commit': current.get('media_commit'),
-                })
-        except (OSError, ValueError):
-            if moved:
-                installed_path.rename(staged_path)
-            raise
-        return {**metadata, 'local_path': str(installed_path)}, revision
-
-    def save_extraction(self, frames, staged_frames, source):
+    @contextmanager
+    def _publish_media(self, staged, destination):
         with self.media_lock:
+            moved = False
             try:
                 with self.database.transaction(write=True) as connection:
-                    current = self.database.read(connection) or {}
-                    if self._has_annotations(current) or self._video_for(current)[1] != source:
-                        raise ProjectConflict('Проект изменился во время раскадровки. Откройте его заново.')
-                    snapshot = {**self._without_frames(current), 'images': frames,
-                                'activeFrameId': frames[0]['id']}
-                    if current.get('project_id'):
-                        snapshot['project_id'] = current['project_id']
-                    if 'video' in current:
-                        snapshot['video'] = current['video']
-                    self._mark_media_change(staged_frames.parent, 'extract')
-                    snapshot['media_commit'] = staged_frames.parent.name
-                    self.workspace.frames.rename(staged_frames.parent / 'previous_frames')
-                    staged_frames.rename(self.workspace.frames)
-                    revision = self._write(connection, snapshot)
+                    if destination.exists():
+                        raise ProjectConflict('Файл с этим идентификатором уже существует.')
+                    yield connection
+                    staged.rename(destination)
+                    moved = True
             except (OSError, ValueError):
-                self._restore_frames(staged_frames.parent)
+                if moved:
+                    destination.rename(staged)
                 raise
+
+    def _write_metadata(self, connection, current):
+        revision = uuid4().hex
+        metadata = {key: value for key, value in current.items()
+                    if key not in ('reset', 'images', 'last_request_id')}
+        self.database.write_metadata(connection, {
+            **metadata, 'revision': revision, 'schema_version': 1,
+            'project_id': metadata.get('project_id') or uuid4().hex,
+        })
         return revision
+
+    def add_image(self, staged, frame, request=None):
+        with self._publish_media(staged, self.frame_asset(frame)) as connection:
+            current = self._ensure_current(connection)
+            if request is not None:
+                self._require_revision(current, request)
+            payload = self.database.append_frame(connection, frame)
+            current['activeFrameId'] = current.get('activeFrameId') or payload['id']
+            revision = self._write_metadata(connection, current)
+        return self._frame(payload, payload['sequence_idx']), revision
+
+    def add_video(self, staged, video, request=None):
+        with self._publish_media(staged, self.workspace.video / staged.name) as connection:
+            current = self._ensure_current(connection)
+            if request is not None:
+                self._require_revision(current, request)
+            videos = self._video_records(current)
+            if videos and 'videos' not in current:
+                previous = videos[0]['source_id']
+                frames = self.database.read(connection) or {}
+                for frame in frames.get('images', []):
+                    if 'source_id' not in frame and self._frame_kind(frame, frame['name']) == 'video':
+                        self.database.update_frame(connection, {**frame, 'source_id': previous})
+            current.update(video=video, videos=[*videos, video])
+            revision = self._write_metadata(connection, current)
+        return video, revision
+
+    def select_video(self, source_id, request):
+        with self.database.transaction(write=True) as connection:
+            current = self._ensure_current(connection)
+            self._require_revision(current, request)
+            selected = next((video for video in self._video_records(current)
+                             if video['source_id'] == source_id), None)
+            if not selected or self._video_path(selected, current) is None:
+                raise ValueError('Источник видео недоступен.')
+            current['video'] = selected
+            return selected, self._write_metadata(connection, current)
+
+    def add_extracted_frames(self, frames, staged, source_id, source_path, request=None):
+        batch = uuid4().hex
+        with self._publish_media(staged, self.workspace.frames / batch) as connection:
+            self._ensure_current(connection)
+            current = self.database.read(connection) or {}
+            if request is not None:
+                self._require_revision(current, request)
+            videos = self._video_records(current)
+            video = next((record for record in videos if record['source_id'] == source_id), None)
+            if not video or self._video_path(video, current) != source_path:
+                raise ProjectConflict('Источник видео изменился. Выберите его заново.')
+            existing = current.get('images', [])
+            selected = self._active_source(current, videos)
+            legacy = selected if 'videos' not in current else None
+            normalized = [self._frame(frame, index, legacy) if 'source_id' not in frame else frame
+                          for index, frame in enumerate(existing, 1)]
+            old_frames = [frame for frame in normalized
+                          if frame.get('source_id') == source_id and frame.get('source_kind') == 'video']
+            if self._has_frame_edits(old_frames):
+                raise ProjectConflict(FRAME_REPLACEMENT_CONFLICT)
+            replaced_ids = {frame['id'] for frame in old_frames}
+            retained = [frame for frame in normalized if frame['id'] not in replaced_ids]
+            label = video.get('display_path') or video.get('original_filename') or video['source_name']
+            inserted = [{**frame, 'source_id': source_id, 'media_batch': batch,
+                         'display_path': f'{label} / {frame["name"]}'} for frame in frames]
+            order = {frame['id']: index for index, frame in enumerate(normalized)}
+            start = min((order[frame['id']] for frame in old_frames), default=len(retained))
+            retained[start:start] = inserted
+            saved = [{**frame, 'sequence_idx': index} for index, frame in enumerate(retained, 1)]
+            snapshot = {key: val for key, val in current.items() if key not in ('last_request_id', 'reset')}
+            snapshot.update(images=saved, video=video, videos=videos, activeFrameId=inserted[0]['id'])
+            revision = self._write(connection, snapshot)
+        previous_batches = {frame['media_batch'] for frame in old_frames if 'media_batch' in frame}
+        retained_batches = {frame['media_batch'] for frame in saved if 'media_batch' in frame}
+        with self.media_lock:
+            for obsolete in previous_batches - retained_batches:
+                folder = self.workspace.frames / self._managed_id(obsolete)
+                shutil.rmtree(folder, ignore_errors=True)
+        return [self._frame(frame, index) for index, frame in enumerate(saved, 1)], inserted[0]['id'], revision
 
     def reset(self, *, request=None):
         with self.media_lock, TemporaryDirectory(dir=self.workspace.workspace, prefix='.reset-') as name:
@@ -259,10 +504,9 @@ class ProjectStore:
                         backup = scratch / directory.name
                         backup.mkdir()
                         for path in directory.iterdir():
-                            if path.is_file() or path.is_symlink():
-                                target = backup / path.name
-                                path.rename(target)
-                                moved.append((path, target))
+                            target = backup / path.name
+                            path.rename(target)
+                            moved.append((path, target))
                     revision = self._write(connection, {
                         'reset': True, 'video': None, 'media_commit': scratch.name,
                     })

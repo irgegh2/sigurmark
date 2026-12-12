@@ -6,6 +6,9 @@ import { ProjectPersistence } from './project-persistence.js';
 import { ProjectState } from './project-state.js';
 import './storage-settings.js';
 import './legacy-import.js';
+import { MediaImport, mediaKind } from './media-import.js';
+import { AutomationReview, isLegacyProposal } from './automation.js';
+import { ProjectExport } from './project-export.js';
 
 /**
  * SigurMark (СигурМарк) 2.0 - Main Application Controller | СигурТех
@@ -30,8 +33,9 @@ const DEFAULT_HOTKEYS = {
   prevImage: { label: 'Предыдущий кадр', code: 'KeyA', ctrl: false, shift: false, alt: false, altCodes: ['ArrowLeft'], ruChar: 'Ф' },
   nextImage: { label: 'Следующий кадр', code: 'KeyD', ctrl: false, shift: false, alt: false, altCodes: ['ArrowRight'], ruChar: 'В' },
   copyPrevFrame: { label: 'Копировать всю разметку с пред. кадра', code: 'KeyV', ctrl: true, shift: true, alt: false, altCodes: [], ruChar: 'М' },
-  deleteCurrentFrame: { label: 'Удалить текущий кадр', code: 'Delete', ctrl: false, shift: true, alt: false, altCodes: ['Backspace'], ruChar: null },
+  deleteCurrentFrame: { label: 'Исключить текущий кадр', code: 'Delete', ctrl: false, shift: true, alt: false, altCodes: ['Backspace'], ruChar: null },
   undo: { label: 'Отменить действие (Undo)', code: 'KeyZ', ctrl: true, shift: false, alt: false, altCodes: [], ruChar: 'Я' },
+  redo: { label: 'Повторить действие (Redo)', code: 'KeyZ', ctrl: true, shift: true, alt: false, altCodes: [], ruChar: 'Я' },
   copyShape: { label: 'Копировать выбранную фигуру', code: 'KeyC', ctrl: true, shift: false, alt: false, altCodes: [], ruChar: 'С' },
   pasteShape: { label: 'Вставить фигуру из буфера', code: 'KeyV', ctrl: true, shift: false, alt: false, altCodes: [], ruChar: 'М' },
   deleteShape: { label: 'Удалить выбранную фигуру', code: 'Delete', ctrl: false, shift: false, alt: false, altCodes: ['Backspace'], ruChar: null },
@@ -46,15 +50,15 @@ class SodoApp {
     this.panels = new ProjectPanels();
     this.displayedFrame = null;
     this._loadSeq = 0;
+    this.cancelImageLoad = null;
+    this.includedIndices = [];
+    this.undoStack = [];
+    this.redoStack = [];
     this.extracting = false;
-    this.importingVideo = false;
+    this.importingMedia = false;
     this.filterMode = 'all'; // 'all' | 'threat' | 'labeled' | 'unlabeled'
     this.searchQuery = '';
     this.clipboardShape = null;
-
-    // Buffer for last annotated frame
-    this.lastAnnotatedShapes = null;
-    this.lastAnnotatedImageName = null;
 
     // Video State
     this.isPlaying = false;
@@ -78,7 +82,12 @@ class SodoApp {
     this.saveStatus = document.getElementById('projectSaveStatus');
     this.retrySaveButton = document.getElementById('retryProjectSave');
     this.resumeVideoButton = document.getElementById('resumeVideoExtraction');
+    this.videoSourceControls = document.getElementById('videoSourceControls');
+    this.videoSourceSelect = document.getElementById('videoSourceSelect');
     this.downloadDraftButton = document.getElementById('downloadProjectDraft');
+    this.undoButton = document.getElementById('btnUndo');
+    this.redoButton = document.getElementById('btnRedo');
+    this.frameLoading = document.getElementById('frameLoading');
     this.conflictingDrafts = [];
     this.persistence = new ProjectPersistence(() => this.project.snapshot(), (message, failed = false) => {
       this.saveStatus.textContent = message;
@@ -87,7 +96,6 @@ class SodoApp {
 
     // Initialize Canvas Engine
     this.engine = new CanvasEngine(this.canvasElem, {
-      onShapeCreated: (shape) => this._onShapeCreated(shape),
       onShapeSelected: (shapeId) => this._onShapeSelected(shapeId),
       onShapeModified: (shapes) => this._onShapeModified(shapes),
       onCursorMove: (info) => this._onCursorMove(info),
@@ -95,12 +103,35 @@ class SodoApp {
     });
 
     this.engine.setClasses(this.project.classes, this.project.activeClassId);
+    this.automationReview = new AutomationReview({
+      selectedFrame: () => this.displayedFrame,
+      canEdit: () => !this.editingLocked,
+      canSubmit: () => !this.resetting && !this.importingMedia && !this.extracting,
+      draw: (proposals, selected) => this.engine.setProposals(proposals, selected),
+      save: (frame, automation) => {
+        frame.automation = automation;
+        this.saveState({ frameId: frame.id, fields: { automation } });
+      },
+      confirm: (frame, proposals, state, legacy) => this.confirmProposals(frame, proposals, state, legacy)
+    });
+
+    this.projectExport = new ProjectExport({
+      frames: () => this.project.images.filter(frame => !frame.excluded),
+      selectedFrame: () => this.displayedFrame,
+      prepare: async () => {
+        if (this.editingLocked || !await this.persistence.flush()) {
+          throw new Error('Сначала завершите и сохраните текущие правки.');
+        }
+        return this.persistence.revision;
+      }
+    });
 
     // Setup UI & Events
     this.initTheme();
     this._bindHotkeys();
     this._bindUIEvents();
     this._renderClasses();
+    this._updateHistoryButtons();
     this._renderHotkeysTable();
     this._updateToolbarBadges();
     this._checkServerAndLoadState();
@@ -289,40 +320,113 @@ class SodoApp {
 
   // --- Video Pipeline & Extraction ---
 
-  async handleVideoFile(file) {
-    await this._importVideo('/api/video/upload', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'X-File-Name': encodeURIComponent(file.name)
-      },
-      body: file
+  async _withMediaChange(operation) {
+    if (!this.persistence.enabled || this.editingLocked) {
+      throw new Error('Дождитесь открытия проекта или завершите текущую операцию или фигуру.');
+    }
+    this.importingMedia = true;
+    if (this.isPlaying) this.togglePlayback();
+    this.canvasElem.inert = true;
+    this.notesInput.disabled = true;
+    try {
+      if (!(await this.persistence.flush())) {
+        throw new Error('Перед импортом нужно сохранить текущие правки.');
+      }
+      return await operation();
+    } finally {
+      this.importingMedia = false;
+      this.canvasElem.inert = false;
+      this.notesInput.disabled = !this.displayedFrame;
+      this._updateVideoSources();
+    }
+  }
+
+  _addVideo(video) {
+    this.project.videos.push(video);
+    this.project.currentVideoMeta = video;
+  }
+
+  async importMedia(items, report) {
+    return this._withMediaChange(async () => {
+      const currentFrame = this.project.images[this.project.currentImageIndex]?.id;
+      const addedFrames = [];
+      let videoAdded = false;
+      let reload = false;
+      for (const [index, item] of items.entries()) {
+        const { file, name } = item;
+        let error = item.error;
+        const kind = file && mediaKind(file);
+        if (!error && !kind) error = 'Формат файла не поддерживается.';
+        if (!error && file.size === 0) error = 'Файл пустой.';
+        if (!error && reload) error = 'Проект изменился или связь прервалась. Повторите импорт этого файла.';
+        if (!error) {
+          try {
+            const response = await sigurmarkApi.request('/api/media/import', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/octet-stream',
+                'X-Media-Kind': kind,
+                'X-File-Name': encodeURIComponent(file.name),
+                'X-Relative-Path': encodeURIComponent(name),
+                'X-Project-Revision': this.persistence.revision ?? ''
+              },
+              body: file
+            });
+            this.persistence.adopt(response.revision);
+            if (response.frame) addedFrames.push(response.frame);
+            if (response.video) {
+              this._addVideo(response.video);
+              videoAdded = true;
+            }
+          } catch (failure) {
+            error = failure.message || 'Не удалось подтвердить импорт файла.';
+            reload = !failure.status || failure.status === 409;
+          }
+        }
+        report({ name, error }, index);
+      }
+      if (addedFrames.length) {
+        await this._setProjectFrames([...this.project.images, ...addedFrames], currentFrame);
+      }
+      if (reload) {
+        const data = await sigurmarkApi.request('/api/project');
+        this.persistence.adopt(data.revision);
+        await this._restoreProject(data.project);
+      }
+      if (videoAdded || addedFrames.length) this.saveStatus.textContent = 'Материалы сохранены';
+      return { videoAdded };
     });
   }
 
   async loadDemoVideo() {
-    await this._importVideo('/api/video/demo_load');
+    try {
+      const video = await this._withMediaChange(async () => {
+        const data = await sigurmarkApi.request('/api/video/demo_load', {
+          headers: { 'X-Project-Revision': this.persistence.revision ?? '' }
+        });
+        this.persistence.adopt(data.revision);
+        this._addVideo(data.video);
+        this.saveStatus.textContent = 'Демо-видео сохранено';
+        return data.video;
+      });
+      this._showVideoExtractModal(video);
+    } catch (error) {
+      this.showToast(error.message || 'Не удалось загрузить демо-видео.', 'error');
+    }
   }
 
-  async _importVideo(url, options) {
-    if (!(await this._readyToReplaceVideo()) || this.importingVideo) return;
-    this.importingVideo = true;
-    this.canvasElem.inert = true;
-    this.notesInput.disabled = true;
-    this.showToast('Загрузка и анализ параметров видео…', 'info');
+  async selectVideo(sourceId) {
     try {
-      const data = await sigurmarkApi.request(url, options);
-      this.persistence.adopt(data.revision);
-      this.project.currentVideoMeta = data.video;
-      await this._setProjectFrames([]);
-      this.saveStatus.textContent = 'Видео сохранено';
-      this._showVideoExtractModal(data.video);
+      await this._withMediaChange(async () => {
+        const data = await sigurmarkApi.post('/api/video/select', {
+          source_id: sourceId, revision: this.persistence.revision
+        });
+        this.persistence.adopt(data.revision);
+        this.project.currentVideoMeta = data.video;
+      });
     } catch (error) {
-      this.showToast(error.message || 'Не удалось загрузить видео.', 'error');
-    } finally {
-      this.importingVideo = false;
-      this.canvasElem.inert = false;
-      this.notesInput.disabled = !this.displayedFrame;
+      this._updateVideoSources();
+      this.showToast(error.message, 'error');
     }
   }
 
@@ -345,132 +449,158 @@ class SodoApp {
   }
 
   async extractVideoFrames(count) {
-    if (!(await this._readyToReplaceVideo()) || this.extracting) return;
+    const sourceId = this.project.currentVideoMeta?.source_id;
+    if (!sourceId || !this.persistence.enabled || this.editingLocked) return;
     this.extracting = true;
-    const progressDiv = document.getElementById('videoExtractProgress');
-    const fill = document.getElementById('extractProgressBarFill');
-    const txt = document.getElementById('extractProgressText');
-    progressDiv.style.display = 'block';
-    fill.style.width = '30%';
-    txt.innerText = 'Извлечение кадров из видео (OpenCV)...';
-
+    this.canvasElem.inert = true;
+    this.notesInput.disabled = true;
+    if (this.isPlaying) this.togglePlayback();
     try {
-      const data = await sigurmarkApi.post('/api/video/extract', { count: count });
-      if (data.status === 'ok') {
-        fill.style.width = '100%';
-        txt.innerText = 'Готово!';
-        this.persistence.adopt(data.revision);
-        this.videoModal.classList.remove('open');
-        await this._setProjectFrames(data.frames);
-        this.saveStatus.textContent = 'Сохранено';
-        this.showToast(`Извлечено ${this.project.images.length} кадров. Готово к разметке!`, 'success');
-      } else {
-        this.showToast('Ошибка раскадровки: ' + data.message, 'error');
-      }
-    } catch (e) {
-      this.showToast(e.message || 'Ошибка при извлечении кадров.', 'error');
+      if (!(await this.persistence.flush())) return;
+      const progressDiv = document.getElementById('videoExtractProgress');
+      const fill = document.getElementById('extractProgressBarFill');
+      const text = document.getElementById('extractProgressText');
+      progressDiv.style.display = 'block';
+      fill.style.width = '30%';
+      text.textContent = 'Извлечение кадров из видео…';
+      const data = await sigurmarkApi.post('/api/video/extract', {
+        count, source_id: sourceId, revision: this.persistence.revision
+      });
+      this.persistence.adopt(data.revision);
+      this.videoModal.classList.remove('open');
+      await this._setProjectFrames(data.frames, data.activeFrameId);
+      this.saveStatus.textContent = 'Кадры сохранены';
+      this.showToast(`Извлечено кадров: ${data.total_extracted}.`, 'success');
+    } catch (error) {
+      document.getElementById('videoExtractProgress').style.display = 'none';
+      this.showToast(error.message || 'Ошибка при извлечении кадров.', 'error');
     } finally {
       this.extracting = false;
+      this.canvasElem.inert = false;
+      this.notesInput.disabled = !this.displayedFrame;
     }
   }
 
-  async _readyToReplaceVideo() {
-    if (!this.persistence.enabled || this.extracting || this.resetting || this.importingVideo) return false;
-    if (this.project.images.some(frame => frame.shapes.length || frame.user_notes)) {
-      this.showToast('Сначала завершите текущую разметку и сбросьте проект.', 'warning');
-      return false;
-    }
-    return this.persistence.flush();
-  }
-
-  _updateResumeVideo() {
-    this.resumeVideoButton.hidden = !this.project.currentVideoMeta || this.project.images.length > 0;
+  _updateVideoSources() {
+    const videos = this.project.videos;
+    this.videoSourceControls.hidden = !videos.length;
+    this.videoSourceSelect.replaceChildren(...videos.map((video, index) => {
+      const option = document.createElement('option');
+      option.value = video.source_id;
+      option.textContent = `${index + 1}. ${video.display_path || video.original_filename || video.source_name}`;
+      return option;
+    }));
+    this.videoSourceSelect.value = this.project.currentVideoMeta?.source_id ?? '';
   }
 
   async _setProjectFrames(frames, activeFrameId) {
-    this._loadSeq++;
-    this.project.currentImageIndex = -1;
-    this.displayedFrame = null;
-    this.lastAnnotatedShapes = null;
-    this.lastAnnotatedImageName = null;
-    this.engine.setImage(null);
     this.project.replaceFrames(frames);
-
-    this.dropzoneElem.classList.toggle('hidden', this.project.images.length > 0);
-    this._updateResumeVideo();
     this._updateTimelineRange();
+    this._resetFrameView();
+    this.dropzoneElem.classList.toggle('hidden', this.project.images.length > 0);
+    this._updateVideoSources();
     this._renderFileList();
     this._updateStats();
-    if (this.project.images.length) {
-      const selected = this.project.images.findIndex(frame => frame.id === activeFrameId);
-      await this._loadImageAtIndex(Math.max(0, selected), { persist: false });
-    } else {
-      this.notesInput.value = '';
-      this.notesInput.disabled = true;
-      document.getElementById('dossierSummaryText').textContent = 'Загрузите видео, чтобы начать разметку.';
-      document.getElementById('dossierCropsGrid').replaceChildren();
-      document.getElementById('cropsCountBadge').textContent = '0 шт.';
-      document.getElementById('timelineCurrentInfo').textContent = 'Кадр 0 из 0';
-      document.getElementById('timelineThreatAlert').textContent = '';
-      this._renderObjectsList();
-    }
+    const selected = this.project.images.findIndex(frame => frame.id === activeFrameId && !frame.excluded);
+    await this._loadImageAtIndex(selected >= 0 ? selected : this.includedIndices[0], { persist: false });
+  }
+
+  _resetFrameView() {
+    this._loadSeq++;
+    this.cancelImageLoad?.();
+    this.project.currentImageIndex = -1;
+    this.project.selectedFrameId = null;
+    this.displayedFrame = null;
+    this.engine.setImage(null);
+    this.notesInput.value = '';
+    this.notesInput.disabled = true;
+    this.frameLoading.hidden = true;
+    this.automationReview.refresh();
+    this.panels.clearDossier(this.project.images.length && !this.includedIndices.length
+      ? 'Все кадры исключены. Их можно вернуть на вкладке «Кадры».' : 'Выберите кадр или добавьте материалы.');
+    this._renderObjectsList();
+    this._highlightActiveFile();
+    this._updateTimelineInfo();
+    this._updateHUD();
   }
 
   // --- Image Navigation & Timeline Scrubbing ---
 
+  get editingLocked() {
+    return this.importingMedia || this.extracting || this.resetting || this.engine.isEditing;
+  }
+
   _updateTimelineRange() {
-    const slider = this.timelineSlider;
-    if (this.project.images.length > 0) {
-      slider.min = 0;
-      slider.max = this.project.images.length - 1;
-      slider.value = this.project.currentImageIndex >= 0 ? this.project.currentImageIndex : 0;
-    } else {
-      slider.min = 0;
-      slider.max = 0;
-      slider.value = 0;
-    }
+    this.includedIndices = this.project.images.flatMap((frame, index) => frame.excluded ? [] : [index]);
+    this.timelineSlider.max = Math.max(0, this.includedIndices.length - 1);
+    this.timelineSlider.disabled = this.includedIndices.length < 2;
   }
 
   async _loadImageAtIndex(index, { persist = true } = {}) {
-    if (index < 0 || index >= this.project.images.length) return;
-
-    const changed = index !== this.project.currentImageIndex;
     const frame = this.project.images[index];
+    if (!frame || frame.excluded) return;
+    if (persist && this.editingLocked) {
+      this._updateTimelineInfo();
+      if (this.engine.isEditing) this.showToast('Завершите фигуру или нажмите Esc перед сменой кадра.', 'info');
+      return;
+    }
+    const identity = frame.id;
+    if (this.project.selectedFrameId === identity) return;
+
     const sequence = ++this._loadSeq;
     this.project.currentImageIndex = index;
+    this.project.selectedFrameId = identity;
     this.displayedFrame = null;
+    this.notesInput.value = '';
     this.notesInput.disabled = true;
+    this.frameLoading.hidden = false;
     this.engine.setImage(null);
+    this.automationReview.refresh();
+    this.panels.clearDossier('Кадр загружается…');
+    this._renderObjectsList();
     this._highlightActiveFile();
     this._updateTimelineInfo();
+    this._updateHUD();
 
     const image = new Image();
     const loaded = await new Promise(resolve => {
-      image.onload = () => resolve(image);
-      image.onerror = () => resolve(null);
+      this.cancelImageLoad?.();
+      const finish = result => {
+        this.cancelImageLoad = null;
+        image.onload = null;
+        image.onerror = null;
+        resolve(result);
+      };
+      this.cancelImageLoad = () => {
+        finish(null);
+        image.removeAttribute('src');
+      };
+      image.onload = () => finish(image);
+      image.onerror = () => finish(null);
       image.src = frame.url;
     });
-    if (sequence !== this._loadSeq) return;
+    if (sequence !== this._loadSeq || identity !== this.project.selectedFrameId) return;
 
     this.displayedFrame = frame;
+    this.frameLoading.hidden = true;
     frame.missing_media = !loaded;
     if (loaded) {
       frame.width = loaded.naturalWidth;
       frame.height = loaded.naturalHeight;
     }
-    this.engine.setImage(loaded, frame.shapes);
-    this.notesInput.disabled = false;
+    this.engine.setImage(loaded, frame.shapes.filter(shape => !isLegacyProposal(shape)));
+    this.notesInput.disabled = Boolean(this.importingMedia || this.extracting || this.resetting);
     this._renderObjectsList();
     this._renderDossier();
     this._updateHUD();
-    this._updateStats();
+    if (document.getElementById('paneExport').classList.contains('active')) this.projectExport.refresh();
     if (!loaded) this.showToast(`Файл кадра ${frame.name} недоступен. Разметка и заметки сохранены.`, 'warning');
-    if (persist && changed) this.saveState({ activeFrameId: frame.id });
+    if (persist) this.saveState({ activeFrameId: identity });
   }
 
   prevImage() {
     if (this.project.images.length === 0) return;
-    const filtered = this.getFilteredIndices();
+    const filtered = this.filterMode === 'excluded' ? this.includedIndices : this.getFilteredIndices();
     const curPos = filtered.indexOf(this.project.currentImageIndex);
     if (curPos > 0) this._loadImageAtIndex(filtered[curPos - 1]);
     else if (curPos === -1 && filtered.length > 0) this._loadImageAtIndex(filtered[0]);
@@ -478,24 +608,25 @@ class SodoApp {
 
   nextImage() {
     if (this.project.images.length === 0) return;
-    const filtered = this.getFilteredIndices();
+    const filtered = this.filterMode === 'excluded' ? this.includedIndices : this.getFilteredIndices();
     const curPos = filtered.indexOf(this.project.currentImageIndex);
     if (curPos !== -1 && curPos < filtered.length - 1) this._loadImageAtIndex(filtered[curPos + 1]);
     else if (curPos === -1 && filtered.length > 0) this._loadImageAtIndex(filtered[0]);
   }
 
   togglePlayback() {
-    if (this.project.images.length <= 1) return;
+    if (!this.isPlaying && (this.includedIndices.length <= 1 || this.editingLocked)) return;
     this.isPlaying = !this.isPlaying;
     const btn = document.getElementById('btnTimelinePlay');
     if (this.isPlaying) {
       btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
       this.playbackTimer = setInterval(() => {
-        if (this.project.currentImageIndex >= this.project.images.length - 1) {
+        const position = this.includedIndices.indexOf(this.project.currentImageIndex);
+        if (this.engine.isEditing || position === this.includedIndices.length - 1) {
           this.togglePlayback();
           return;
         }
-        this._loadImageAtIndex(this.project.currentImageIndex + 1);
+        if (this.displayedFrame) this._loadImageAtIndex(this.includedIndices[position + 1]);
       }, 100); // 10 FPS preview
     } else {
       btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
@@ -505,15 +636,18 @@ class SodoApp {
   }
 
   _updateTimelineInfo() {
-    if (this.project.currentImageIndex < 0 || this.project.currentImageIndex >= this.project.images.length) return;
+    const position = this.includedIndices.indexOf(this.project.currentImageIndex);
     const cur = this.project.images[this.project.currentImageIndex];
-    this.timelineSlider.value = this.project.currentImageIndex;
-
+    this.timelineSlider.value = Math.max(0, position);
     const info = document.getElementById('timelineCurrentInfo');
     const alert = document.getElementById('timelineThreatAlert');
-
-    const tc = cur.timecode || '00:00.000';
-    if (info) info.innerText = `⏱ ${tc}  (Кадр ${this.project.currentImageIndex + 1} из ${this.project.images.length})`;
+    info.textContent = cur
+      ? `${cur.timecode || '00:00.000'} · Кадр ${position + 1} из ${this.includedIndices.length}`
+      : 'Кадр 0 из 0';
+    if (!cur) {
+      alert.textContent = '';
+      return;
+    }
 
     if (alert) {
       if (cur.threat_status === 'threat') {
@@ -528,253 +662,213 @@ class SodoApp {
     }
   }
 
-  _saveCurrentShapes() {
-    if (this.displayedFrame && this.displayedFrame === this.project.images[this.project.currentImageIndex]) {
-      const curShapes = JSON.parse(JSON.stringify(this.engine.shapes));
-      curShapes.forEach(s => {
-        const cls = this.engine.getClassById(s.classId) || this.project.classes.find(c => c.id === s.classId);
-        if (cls) {
-          s.className = cls.name;
-          s.label = cls.name;
-          s.name = cls.name;
-          s.color = cls.color;
-        }
-      });
-      this.displayedFrame.shapes = curShapes;
-      if (curShapes.length > 0) {
-        this.lastAnnotatedShapes = curShapes;
-        this.lastAnnotatedImageName = this.project.images[this.project.currentImageIndex].name;
+  _shapeFields(shapes) {
+    let hasThreat = false;
+    let hasPerson = false;
+    for (const shape of shapes) {
+      if (isLegacyProposal(shape)) continue;
+      const name = (shape.className || shape.label || '').toLowerCase();
+      if (name.includes('оружие') || name.includes('оружием') || name.includes('автомат') || name.includes('пистолет')) {
+        hasThreat = true;
       }
-      this._updateFrameThreatStatus();
-      this._saveFrameShapes(this.displayedFrame);
+      if (name.includes('человек')) hasPerson = true;
     }
+    return { shapes, threat_status: hasThreat ? 'threat' : hasPerson ? 'warning' : 'clear' };
   }
 
-  _saveFrameShapes(frame) {
-    this.saveState({ frameId: frame.id, fields: {
-      shapes: frame.shapes,
-      threat_status: frame.threat_status
-    } });
+  _applyClass(shape, cls) {
+    return { ...shape, classId: cls.id, className: cls.name, label: cls.name, name: cls.name, color: cls.color };
+  }
+
+  _recordEdit(frames, palette) {
+    const previous = {
+      frames: frames.map(({ frame, fields }) => ({
+        id: frame.id, fields: Object.fromEntries(Object.keys(fields).map(key => [key, frame[key]]))
+      })),
+      activeFrameId: this.project.selectedFrameId
+    };
+    const next = { frames: frames.map(({ frame, fields }) => ({ id: frame.id, fields })) };
+    if (palette) {
+      previous.palette = { classes: this.project.classes, activeClassId: this.project.activeClassId };
+      next.palette = palette;
+    }
+    const action = { previous, next };
+    this.undoStack.push(action);
+    if (this.undoStack.length > 50) this.undoStack.shift();
+    this.redoStack.length = 0;
+    this._applyEdit(next);
+    next.activeFrameId = this.project.selectedFrameId;
+    this._updateHistoryButtons();
+  }
+
+  _applyEdit(edit) {
+    const indexed = this.project.framesById;
+    const frames = edit.frames.filter(entry => indexed.has(entry.id));
+    const exclusionsChanged = frames.some(({ fields }) => 'excluded' in fields);
+    if (edit.palette) {
+      this.project.classes = edit.palette.classes;
+      this.project.activeClassId = edit.palette.activeClassId;
+      if (this.clipboardShape && !this.project.classes.some(cls => cls.id === this.clipboardShape.classId)) {
+        this.clipboardShape = null;
+      }
+      this.engine.setClasses(this.project.classes, this.project.activeClassId);
+      this._renderClasses();
+    }
+    for (const { id, fields } of frames) Object.assign(indexed.get(id).frame, fields);
+
+    const previousIndex = this.project.currentImageIndex;
+    const requested = indexed.get(edit.activeFrameId)?.frame || indexed.get(this.project.selectedFrameId)?.frame;
+    let activeFrameId = requested && !requested.excluded ? requested.id : null;
+    if (exclusionsChanged) {
+      this._updateTimelineRange();
+      if (!activeFrameId) {
+        const index = this.includedIndices.find(index => index >= previousIndex) ?? this.includedIndices.at(-1);
+        activeFrameId = this.project.images[index]?.id ?? null;
+      }
+      if (!activeFrameId) this._resetFrameView();
+      this._updateTimelineInfo();
+    }
+
+    if (activeFrameId && activeFrameId !== this.project.selectedFrameId) {
+      this._loadImageAtIndex(indexed.get(activeFrameId).index, { persist: false });
+    } else if (this.displayedFrame && frames.some(entry => entry.id === this.displayedFrame.id)) {
+      this.engine.shapes = structuredClone(this.displayedFrame.shapes.filter(shape => !isLegacyProposal(shape)));
+      if (!this.engine.shapes.some(shape => shape.id === this.engine.selectedShapeId)) this.engine.selectedShapeId = null;
+      this.engine.requestRender();
+      this._renderObjectsList();
+      this._renderDossier();
+      this._updateTimelineInfo();
+    }
+
+    if (exclusionsChanged && document.getElementById('paneExport').classList.contains('active')) this.projectExport.refresh();
+    if (exclusionsChanged || frames.length > 1) this._renderFileList();
+    else if (frames.length === 1) this._refreshFrameRow(indexed.get(frames[0].id).frame);
+    if (frames.length) this._updateStats();
+    this.saveState({ frames, palette: edit.palette, activeFrameId: this.project.selectedFrameId });
+  }
+
+  _updateHistoryButtons() {
+    this.undoButton.disabled = this.undoStack.length === 0;
+    this.redoButton.disabled = this.redoStack.length === 0;
+  }
+
+  _clearHistory() {
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
+    this._updateHistoryButtons();
+  }
+
+  stepHistory(redo = false) {
+    if (this.editingLocked) return;
+    const from = redo ? this.redoStack : this.undoStack;
+    const to = redo ? this.undoStack : this.redoStack;
+    const action = from.pop();
+    if (!action) return;
+    this._applyEdit(redo ? action.next : action.previous);
+    to.push(action);
+    this._updateHistoryButtons();
   }
 
   copyFromPreviousFrame() {
-    if (!this.displayedFrame || this.displayedFrame !== this.project.images[this.project.currentImageIndex]) return;
-    let sourceShapes = null;
-    let sourceName = '';
-
-    if (this.project.currentImageIndex > 0) {
-      const prevImg = this.project.images[this.project.currentImageIndex - 1];
-      if (prevImg.shapes && prevImg.shapes.length > 0) {
-        sourceShapes = prevImg.shapes;
-        sourceName = prevImg.name;
-      }
-    }
-
-    if (!sourceShapes && this.lastAnnotatedShapes && this.lastAnnotatedShapes.length > 0) {
-      sourceShapes = this.lastAnnotatedShapes;
-      sourceName = this.lastAnnotatedImageName || 'предыдущего размеченного кадра';
-    }
-
-    if (!sourceShapes || sourceShapes.length === 0) {
-      this.showToast('Нет разметки на предыдущем кадре для копирования.', 'info');
+    const frame = this.displayedFrame;
+    if (!frame || !this.engine.image || this.editingLocked) return;
+    const source = this.project.images.slice(0, this.project.currentImageIndex)
+      .findLast(candidate => !candidate.excluded && candidate.shapes.some(shape => !isLegacyProposal(shape)));
+    if (!source) {
+      this.showToast('Нет разметки на предыдущих кадрах для копирования.', 'info');
       return;
     }
-
-    this.engine.pushUndoState();
-    const cloned = sourceShapes.map(s => {
-      const c = JSON.parse(JSON.stringify(s));
-      c.id = 'shape_' + crypto.randomUUID();
-      return c;
-    });
-
-    this.engine.shapes = cloned;
-    this.project.images[this.project.currentImageIndex].shapes = JSON.parse(JSON.stringify(cloned));
-    this.lastAnnotatedShapes = JSON.parse(JSON.stringify(cloned));
-
-    this._updateFrameThreatStatus();
-    this._renderObjectsList();
-    this._renderDossier();
-    this._renderFileList();
-    this._updateStats();
-    this.engine.requestRender();
-    this._saveFrameShapes(this.displayedFrame);
-
-    this.showToast(`Скопировано ${cloned.length} объектов с кадра "${sourceName}"!`, 'success');
+    const shapes = [...frame.shapes.filter(isLegacyProposal),
+      ...source.shapes.filter(shape => !isLegacyProposal(shape)).map(shape => ({ ...shape, id: 'shape_' + crypto.randomUUID() }))];
+    this._recordEdit([{ frame, fields: this._shapeFields(shapes) }]);
+    this.showToast(`Разметка скопирована с кадра «${source.name}».`, 'success');
   }
 
-  // --- Frame Deletion & Purging ---
+  _setExcluded(frames, excluded) {
+    if (this.editingLocked || !frames.length) return;
+    if (this.isPlaying) this.togglePlayback();
+    this._recordEdit(frames.map(frame => ({ frame, fields: { excluded } })));
+    this.showToast(excluded ? `Кадров исключено: ${frames.length}.` : `Кадров возвращено: ${frames.length}.`, 'info');
+  }
 
   deleteCurrentFrame() {
-    if (this.project.images.length === 0 || this.project.currentImageIndex === -1) return;
-    const removedName = this.project.images[this.project.currentImageIndex].name;
-    this.project.images.splice(this.project.currentImageIndex, 1);
-
-    if (!this.project.images.length) {
-      this._setProjectFrames([]);
-    } else {
-      this._updateTimelineRange();
-      this._loadImageAtIndex(Math.min(this.project.currentImageIndex, this.project.images.length - 1));
-      this._renderFileList();
-      this._updateStats();
-    }
-    this.saveState();
-    this.showToast(`Кадр ${removedName} исключён из проекта.`, 'info');
+    if (this.displayedFrame) this._setExcluded([this.displayedFrame], true);
   }
 
-  async purgeEmptyFrames() {
-    const emptyCount = this.project.images.filter(i => !i.shapes || i.shapes.length === 0).length;
-    if (emptyCount === 0) {
-      this.showToast('В проекте нет пустых кадров для очистки.', 'info');
+  _isEmptyFrame(frame) {
+    return frame && !frame.excluded && !frame.shapes.length && !frame.user_notes.trim()
+      && !frame.automation?.proposals?.length && frame.automation?.status !== 'reviewed';
+  }
+
+  purgeEmptyFrames() {
+    if (this.editingLocked) return;
+    const frames = this.project.images.filter(frame => this._isEmptyFrame(frame));
+    if (!frames.length) {
+      this.showToast('Нет кадров без фигур и заметок.', 'info');
       return;
     }
-
-    if (!confirm(`Будет удалено ${emptyCount} неразмеченных кадров из ${this.project.images.length}. Оставить только размеченные?`)) {
-      return;
+    if (this.isPlaying) this.togglePlayback();
+    const preview = document.createDocumentFragment();
+    for (const frame of frames) {
+      const item = document.createElement('li');
+      item.textContent = frame.display_path || frame.name;
+      preview.appendChild(item);
     }
-
-    try {
-      const data = await sigurmarkApi.post('/api/frames/purge_empty', { frames: this.project.images });
-      if (data.status === 'ok') {
-        await this._setProjectFrames(data.frames);
-        this.saveState();
-        this.showToast(`Успешно очищено ${data.purged_count} пустых кадров! Оставлено: ${data.remaining_count}`, 'success');
-      }
-    } catch (e) {
-      // Client-side fallback
-      await this._setProjectFrames(this.project.images.filter(i => i.shapes && i.shapes.length > 0));
-      this.saveState();
-      this.showToast(`Очищено ${emptyCount} пустых кадров.`, 'success');
-    }
+    document.getElementById('purgeFrameList').replaceChildren(preview);
+    document.getElementById('purgeDescription').textContent =
+      `Кадров к исключению: ${frames.length} из ${this.includedIndices.length}. Разметка, заметки и результаты проверки останутся.`;
+    this.purgePreview = frames.map(frame => frame.id);
+    const dialog = document.getElementById('purgeDialog');
+    dialog.returnValue = '';
+    dialog.showModal();
   }
 
   // --- AI Weapon & Threat Detection Integration ---
 
   async runAiDetection(mode = 'current') {
-    if (!this.project.images[this.project.currentImageIndex]) {
-      this.showToast('Нет загруженных кадров для ИИ-разметки.', 'error');
-      return;
-    }
-
-    if (mode === 'current') {
-      const cur = this.project.images[this.project.currentImageIndex];
-      this.showToast('🤖 Запуск локальной детекции людей и оружия на текущем кадре...', 'info');
-
-      try {
-        const data = await sigurmarkApi.post('/api/ai/detect', { frame_name: cur.name });
-        if (data.status === 'ok') {
-          const index = this.project.images.indexOf(cur);
-          if (index < 0 || this.resetting) return;
-          this._applyAiResultsToFrame(index, data.result);
-          this.saveState();
-          this.showToast(`ИИ обнаружил объектов: ${data.result.shapes.length}!`, 'success');
-        } else {
-          this.showToast('Ошибка ИИ: ' + data.message, 'error');
-        }
-      } catch (e) {
-        console.error(e);
-        this.showToast(e.message || 'Сбой вызова ИИ-детектора.', 'error');
-      }
-    } else if (mode === 'all') {
-      const submittedFrames = new Set(this.project.images);
-      const names = this.project.images.map(i => i.name);
-      this.showToast(`🤖 Запуск пакетной ИИ-разметки для всех ${names.length} кадров...`, 'info');
-
-      try {
-        const data = await sigurmarkApi.post('/api/ai/detect_batch', { frame_names: names });
-        if (data.status === 'ok') {
-          let totalDetected = 0;
-          this.project.images.forEach((img, idx) => {
-            if (submittedFrames.has(img) && data.results[img.name]) {
-              this._applyAiResultsToFrame(idx, data.results[img.name], false);
-              totalDetected += data.results[img.name].shapes.length;
-            }
-          });
-
-          this._loadImageAtIndex(this.project.currentImageIndex);
-          this._renderFileList();
-          this._updateStats();
-          this.saveState();
-          this.showToast(`Пакетная разметка завершена! Найдено объектов: ${totalDetected}`, 'success');
-        }
-      } catch (e) {
-        this.showToast(e.message || 'Ошибка пакетной детекции.', 'error');
-      }
+    if (this.editingLocked) return;
+    const frames = mode === 'current' ? [this.displayedFrame].filter(Boolean)
+      : this.project.images.filter(frame => !frame.excluded);
+    try {
+      const { results, errors, skipped } = await this.automationReview.run(
+        frames, frame => this.project.framesById.get(frame.id)?.frame === frame,
+        () => this.persistence.flush());
+      this.showToast(`Авторазметка. Обработано: ${results}. Ошибок: ${errors}. Пропущено: ${skipped}.`,
+        errors || skipped ? 'warning' : 'success');
+    } catch (error) {
+      this.showToast(error.message || 'Ошибка ИИ-разметки.', 'error');
     }
   }
 
-  _applyAiResultsToFrame(frameIdx, result, refreshCurrent = true) {
-    const frame = this.project.images[frameIdx];
-    const aiShapes = result.shapes || [];
-
-    // Ensure all AI classes exist in SODO palette
-    aiShapes.forEach(s => {
-      let cls = this.project.classes.find(c => c.name === s.className);
+  confirmProposals(frame, proposals, automation, legacy) {
+    const classes = [...this.project.classes];
+    const accepted = proposals.map(({ confidence, ...proposal }) => {
+      const name = proposal.className || proposal.label || 'Объект';
+      let cls = classes.find(item => item.name === name);
       if (!cls) {
-        cls = {
-          id: 'cls_' + crypto.randomUUID(),
-          name: s.className,
-          color: s.color || '#ef4444'
-        };
-        this.project.classes.push(cls);
+        cls = { id: 'cls_' + crypto.randomUUID(), name, color: '#3b82f6' };
+        classes.push(cls);
       }
-      s.classId = cls.id;
+      return this._applyClass({ ...proposal, id: 'shape_' + crypto.randomUUID() }, cls);
     });
-
-    frame.shapes = aiShapes;
-    frame.threat_status = result.threat_status || 'clear';
-    frame.summary = result.summary || '';
-
-    this._renderClasses();
-    this.engine.setClasses(this.project.classes, this.project.activeClassId);
-
-    if (refreshCurrent && frame === this.displayedFrame) {
-      this.engine.shapes = JSON.parse(JSON.stringify(aiShapes));
-      this._renderObjectsList();
-      this._renderDossier();
-      this._updateHUD();
-      this._updateTimelineInfo();
-      this.engine.requestRender();
-    }
+    const remains = frame.shapes.filter(shape => !legacy.includes(shape.id));
+    const fields = accepted.length || legacy.length ? this._shapeFields([...remains, ...accepted]) : {};
+    const palette = classes.length === this.project.classes.length ? undefined :
+      { classes, activeClassId: this.project.activeClassId };
+    this._recordEdit([{ frame, fields: { ...fields, automation } }], palette);
   }
-
-  _updateFrameThreatStatus() {
-    if (this.project.currentImageIndex < 0 || this.project.currentImageIndex >= this.project.images.length) return;
-    const cur = this.project.images[this.project.currentImageIndex];
-    const shapes = this.engine.shapes;
-
-    let hasThreat = false;
-    let hasPerson = false;
-
-    shapes.forEach(s => {
-      const cls = this.engine.getClassById(s.classId);
-      const name = (cls.name || '').toLowerCase();
-      if (name.includes('оружие') || name.includes('оружием') || name.includes('автомат') || name.includes('пистолет')) {
-        hasThreat = true;
-      }
-      if (name.includes('человек')) {
-        hasPerson = true;
-      }
-    });
-
-    if (hasThreat) cur.threat_status = 'threat';
-    else if (hasPerson) cur.threat_status = 'warning';
-    else cur.threat_status = 'clear';
-
-    this._updateTimelineInfo();
-  }
-
-  // --- Dossier & Auto-Cropping Module ---
 
   _renderDossier() {
-    this.panels.renderDossier(this.project.images[this.project.currentImageIndex], this.engine);
+    this.panels.renderDossier(this.displayedFrame, this.engine);
+    this.automationReview.refresh();
   }
 
   // --- Project Reset / Delete Video ---
 
   async resetProject() {
-    if (this.resetting || this.extracting || this.importingVideo || !this.persistence.enabled) return;
+    if (this.resetting || this.extracting || this.importingMedia || !this.persistence.enabled) return;
     if ((this.project.images.length || this.project.currentVideoMeta) &&
-        !confirm('Удалить текущее видео, кадры и разметку и начать новый проект?')) return;
+        !confirm('Удалить материалы и разметку текущего проекта и начать заново?')) return;
     this.resetting = true;
     this.canvasElem.inert = true;
     this.notesInput.disabled = true;
@@ -784,12 +878,13 @@ class SodoApp {
       const data = await sigurmarkApi.post('/api/project/reset', { revision: this.persistence.revision });
       this.persistence.adopt(data.revision);
       this.project = new ProjectState();
+      this._clearHistory();
       this.engine.setClasses(this.project.classes, this.project.activeClassId);
       this._renderClasses();
       this.clipboardShape = null;
       await this._setProjectFrames([]);
       this.saveStatus.textContent = 'Новый проект';
-      this.showToast('Проект сброшен. Можно загрузить новое видео.', 'info');
+      this.showToast('Проект сброшен. Можно добавить материалы.', 'info');
     } catch (error) {
       this.showToast(error.message || 'Не удалось сбросить рабочий проект.', 'error');
     } finally {
@@ -799,78 +894,21 @@ class SodoApp {
     }
   }
 
-  // --- Strict Flat-Structure Dataset Export (ZIP / RAR + PDF / TXT) ---
-
-  async exportStrictDossier() {
-    if (this.project.images.length === 0) {
-      this.showToast('Нет кадров для экспорта.', 'error');
-      return;
-    }
-    if (this.project.images.some(frame => frame.missing_media)) {
-      this.showToast('Сначала верните недоступные файлы кадров в папку проекта.', 'error');
-      return;
-    }
-
-    this._saveCurrentShapes();
-
-    const archiveFmt = document.getElementById('exportArchiveFormat').value; // 'zip' or 'rar'
-    const docFmt = document.getElementById('exportDocFormat').value;         // 'pdf' or 'txt'
-    const result = document.getElementById('exportResult');
-    result.textContent = '';
-
-    this.showToast(`Формирование датасета (${archiveFmt.toUpperCase()}) с разметкой на кадрах и досье (${docFmt.toUpperCase()})...`, 'info');
-
-    try {
-      // Prepare fully resolved frames with exact className and color on every shape
-      const resolvedFrames = this.project.images.map(img => {
-        const shapes = (img.shapes || []).map(s => {
-          const cls = this.engine.getClassById(s.classId) || this.project.classes.find(c => c.id === s.classId);
-          const name = s.className || s.label || s.name || (cls ? cls.name : 'Человек без оружия');
-          const color = s.color || (cls ? cls.color : '#3b82f6');
-          return {
-            ...s,
-            className: name,
-            label: name,
-            name: name,
-            color: color
-          };
-        });
-        return { ...img, shapes };
-      });
-
-      const data = await sigurmarkApi.post('/api/export_dossier', {
-          archive_format: archiveFmt,
-          doc_format: docFmt,
-          frames: resolvedFrames,
-          classes: this.project.classes
-        });
-      if (data.status === 'ok') {
-        result.textContent = data.warning || `Архив сохранён в ${data.saved_to}`;
-        this.showToast('Архив готов.', 'success');
-      } else {
-        this.showToast('Ошибка при формировании архива: ' + data.message, 'error');
-      }
-    } catch (e) {
-      console.error(e);
-      this.showToast(e.message || 'Сбой экспорта досье.', 'error');
-    }
-  }
-
   // --- Standard UI Rendering & Lists ---
 
   getFilteredIndices() {
-    return this.project.images.map((img, idx) => {
-      const hasLabels = img.shapes && img.shapes.length > 0;
-      const isThreat = img.threat_status === 'threat';
-      const matchesSearch = this.searchQuery === '' || img.name.toLowerCase().includes(this.searchQuery.toLowerCase());
+    if (this.filterMode === 'all' && this.searchQuery === '') return this.includedIndices;
+    const search = this.searchQuery.toLowerCase();
+    return this.project.images.flatMap((frame, index) => this._matchesFrameFilter(frame, search) ? [index] : []);
+  }
 
-      if (!matchesSearch) return -1;
-      if (this.filterMode === 'threat' && !isThreat) return -1;
-      if (this.filterMode === 'labeled' && !hasLabels) return -1;
-      if (this.filterMode === 'unlabeled' && hasLabels) return -1;
-
-      return idx;
-    }).filter(idx => idx !== -1);
+  _matchesFrameFilter(frame, search) {
+    if (frame.excluded !== (this.filterMode === 'excluded')) return false;
+    if (search && !(frame.display_path || frame.name).toLowerCase().includes(search)) return false;
+    if (this.filterMode === 'threat') return frame.threat_status === 'threat';
+    if (this.filterMode === 'labeled') return frame.shapes.length > 0;
+    if (this.filterMode === 'unlabeled') return frame.shapes.length === 0;
+    return true;
   }
 
   setFilter(mode) {
@@ -883,7 +921,11 @@ class SodoApp {
 
   _renderFileList() {
     this.panels.renderFileList(this.project.images, this.getFilteredIndices(), this.project.currentImageIndex,
-      index => this._loadImageAtIndex(index));
+      id => this._loadImageAtIndex(this.project.framesById.get(id)?.index),
+      id => {
+        const frame = this.project.framesById.get(id)?.frame;
+        if (frame?.excluded) this._setExcluded([frame], false);
+      });
   }
 
   _highlightActiveFile() {
@@ -891,7 +933,11 @@ class SodoApp {
   }
 
   _renderObjectsList() {
-    this.panels.renderObjectsList(this.engine);
+    this.panels.renderObjectsList(this.engine, id => {
+      if (this.editingLocked || !this.displayedFrame) return;
+      this.engine.selectedShapeId = id;
+      this.engine.deleteSelectedShape();
+    });
   }
 
   _renderClasses() {
@@ -899,79 +945,93 @@ class SodoApp {
       id => this.setActiveClass(id), id => this.deleteClass(id));
   }
 
-  setActiveClass(classId) {
-    this.project.activeClassId = classId;
-    this.engine.setClasses(this.project.classes, this.project.activeClassId);
-
-    if (this.engine.selectedShapeId) {
-      const shape = this.engine.shapes.find(s => s.id === this.engine.selectedShapeId);
-      if (shape) {
-        this.engine.pushUndoState();
-        shape.classId = classId;
-        const cls = this.project.classes.find(c => c.id === classId);
-        if (cls) {
-          shape.className = cls.name;
-          shape.label = cls.name;
-          shape.name = cls.name;
-          shape.color = cls.color;
-        }
-        this._renderObjectsList();
-        this._renderDossier();
-        this.engine.requestRender();
-        this._saveCurrentShapes();
-      }
+  _refreshFrameRow(frame) {
+    const { index } = this.project.framesById.get(frame.id);
+    const matches = this._matchesFrameFilter(frame, this.searchQuery.toLowerCase());
+    if (matches !== this.panels.fileItems.has(index)) {
+      this._renderFileList();
+      return;
     }
-    this.saveState();
-    this._renderClasses();
+    this.panels.updateFrameBadge(index, frame);
+    this.panels.updateFilterPillCounts(this.project.images);
+  }
+
+  setActiveClass(classId, classes = this.project.classes) {
+    if (this.editingLocked) return;
+    const cls = classes.find(candidate => candidate.id === classId);
+    if (!cls) return;
+    const palette = { classes, activeClassId: classId };
+    const frame = this.displayedFrame;
+    const selected = frame?.shapes.find(shape => shape.id === this.engine.selectedShapeId);
+    if (selected && selected.classId !== classId) {
+      const shapes = frame.shapes.map(shape => shape === selected ? this._applyClass(shape, cls) : shape);
+      this._recordEdit([{ frame, fields: this._shapeFields(shapes) }], palette);
+    } else if (classes !== this.project.classes) {
+      this._recordEdit([], palette);
+    } else {
+      this.project.activeClassId = classId;
+      this.engine.setClasses(classes, classId);
+      this._renderClasses();
+      this.saveState({ palette });
+    }
   }
 
   addClass(name, color) {
-    if (!name || name.trim() === '') return;
-    const newClass = {
-      id: 'cls_' + crypto.randomUUID(),
-      name: name.trim(),
-      color: color || '#ef4444'
-    };
-    this.project.classes.push(newClass);
-    this.setActiveClass(newClass.id);
-    this.saveState();
+    if (!name.trim()) return;
+    const cls = { id: 'cls_' + crypto.randomUUID(), name: name.trim(), color: color || '#ef4444' };
+    this.setActiveClass(cls.id, [...this.project.classes, cls]);
   }
 
   deleteClass(classId) {
-    if (this.project.classes.length <= 1) return;
-    const idx = this.project.classes.findIndex(c => c.id === classId);
-    if (idx !== -1) {
-      this.project.classes.splice(idx, 1);
-      if (this.project.activeClassId === classId) this.project.activeClassId = this.project.classes[0].id;
-      this.engine.setClasses(this.project.classes, this.project.activeClassId);
-      this._renderClasses();
-      this.saveState();
+    if (this.editingLocked || this.project.classes.length <= 1) return;
+    const cls = this.project.classes.find(candidate => candidate.id === classId);
+    if (!cls) return;
+    const classes = this.project.classes.filter(candidate => candidate.id !== classId);
+    const count = this.project.images.reduce((total, frame) =>
+      total + frame.shapes.filter(shape => shape.classId === classId).length, 0);
+    document.getElementById('deleteClassDescription').textContent =
+      `Класс «${cls.name}». Объектов в проекте: ${count}, включая исключённые кадры.`;
+    const select = document.getElementById('classReplacement');
+    select.replaceChildren(new Option('Выберите новый класс', ''), ...classes.map(item => new Option(item.name, item.id)));
+    select.required = count > 0;
+    document.getElementById('classReplacementLabel').hidden = !count;
+    this.classToDelete = cls.id;
+    const dialog = document.getElementById('deleteClassDialog');
+    dialog.returnValue = '';
+    dialog.showModal();
+  }
+
+  _confirmClassRemoval(classId, replacementId) {
+    if (this.editingLocked) return;
+    const classes = this.project.classes.filter(cls => cls.id !== classId);
+    if (!classes.length || classes.length === this.project.classes.length) return;
+    const replacement = classes.find(cls => cls.id === replacementId);
+    const changes = [];
+    for (const frame of this.project.images) {
+      if (!frame.shapes.some(shape => shape.classId === classId)) continue;
+      if (!replacement) return;
+      const shapes = frame.shapes.map(shape => shape.classId === classId ? this._applyClass(shape, replacement) : shape);
+      changes.push({ frame, fields: this._shapeFields(shapes) });
     }
+    const activeClassId = this.project.activeClassId === classId
+      ? (replacement?.id ?? classes[0].id) : this.project.activeClassId;
+    this._recordEdit(changes, { classes, activeClassId });
   }
 
   // --- Canvas Callbacks ---
 
-  _onShapeCreated(shape) {
-    this._saveCurrentShapes();
-    this._renderObjectsList();
-    this._renderDossier();
-    this._renderFileList();
-    this._updateStats();
-  }
-
   _onShapeSelected(shapeId) {
     document.querySelectorAll('.object-item').forEach(el => {
       el.classList.toggle('selected', el.dataset.id === shapeId);
-      if (el.dataset.id === shapeId) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      if (el.dataset.id === shapeId) el.scrollIntoView({ block: 'nearest' });
     });
   }
 
   _onShapeModified(shapes) {
-    this._saveCurrentShapes();
-    this._renderObjectsList();
-    this._renderDossier();
-    this._renderFileList();
-    this._updateStats();
+    const frame = this.displayedFrame;
+    if (!frame || frame.id !== this.project.selectedFrameId) return;
+    if (JSON.stringify(shapes) === JSON.stringify(frame.shapes.filter(shape => !isLegacyProposal(shape)))) return;
+    this._recordEdit([{ frame, fields: this._shapeFields([...structuredClone(shapes), ...frame.shapes.filter(isLegacyProposal)]) }]);
   }
 
   _onCursorMove(info) {
@@ -990,22 +1050,26 @@ class SodoApp {
   }
 
   _updateHUD() {
-    if (this.project.currentImageIndex >= 0 && this.project.currentImageIndex < this.project.images.length) {
-      const curImg = this.project.images[this.project.currentImageIndex];
-      const hudDim = document.getElementById('hudDimensions');
-      const statusImg = document.getElementById('statusImageName');
-      const hudTc = document.getElementById('hudTimecode');
-      if (hudDim) hudDim.innerText = `${curImg.width} × ${curImg.height} px`;
-      if (statusImg) statusImg.innerText = `${curImg.name} (${this.project.currentImageIndex + 1}/${this.project.images.length})`;
-      if (hudTc) hudTc.innerText = curImg.timecode || '00:00.000';
-    }
+    const frame = this.displayedFrame;
+    const position = this.includedIndices.indexOf(this.project.currentImageIndex);
+    document.getElementById('hudDimensions').textContent = frame?.width && frame?.height
+      ? `${frame.width} × ${frame.height} px` : '—';
+    document.getElementById('statusImageName').textContent = frame
+      ? `${frame.display_path || frame.name} (${position + 1}/${this.includedIndices.length})` : '—';
+    document.getElementById('hudTimecode').textContent = frame?.timecode || '00:00.000';
   }
 
   _updateStats() {
-    const total = this.project.images.length;
-    const labeled = this.project.images.filter(i => i.shapes && i.shapes.length > 0).length;
-    const threatCount = this.project.images.filter(i => i.threat_status === 'threat').length;
-    const totalObjects = this.project.images.reduce((acc, i) => acc + (i.shapes ? i.shapes.length : 0), 0);
+    const total = this.includedIndices.length;
+    let labeled = 0;
+    let threatCount = 0;
+    let totalObjects = 0;
+    for (const index of this.includedIndices) {
+      const frame = this.project.images[index];
+      if (frame.shapes.length) labeled++;
+      if (frame.threat_status === 'threat') threatCount++;
+      totalObjects += frame.shapes.length;
+    }
 
     const statTotal = document.getElementById('statTotalImages');
     const statLabeled = document.getElementById('statLabeledImages');
@@ -1040,16 +1104,8 @@ class SodoApp {
     try {
       const { project, recovered } = await this.persistence.load();
       mode.textContent = 'SigurMark: Онлайн';
-      if (project?.classes?.length) {
-        this.project.classes = project.classes;
-        this.project.activeClassId = this.project.classes.some(cls => cls.id === project.activeClassId)
-          ? project.activeClassId : this.project.classes[0].id;
-        this.engine.setClasses(this.project.classes, this.project.activeClassId);
-        this._renderClasses();
-      }
       if (project) {
-        this.project.currentVideoMeta = project.video;
-        await this._setProjectFrames(project.images, project.activeFrameId);
+        await this._restoreProject(project);
         this.saveStatus.textContent = recovered ? 'Последние правки восстановлены' : 'Проект восстановлен';
         return;
       }
@@ -1060,6 +1116,24 @@ class SodoApp {
       this.saveStatus.textContent = error.message || 'Не удалось открыть рабочий проект.';
       this.showToast(this.saveStatus.textContent, 'error');
     }
+  }
+
+  async _restoreProject(project) {
+    this._clearHistory();
+    if (!project) {
+      this.project = new ProjectState();
+    } else {
+      this.project.videos = project.videos || [];
+      this.project.currentVideoMeta = project.video ?? null;
+      if (project.classes?.length) {
+        this.project.classes = project.classes;
+        this.project.activeClassId = this.project.classes.some(cls => cls.id === project.activeClassId)
+          ? project.activeClassId : this.project.classes[0].id;
+      }
+    }
+    this.engine.setClasses(this.project.classes, this.project.activeClassId);
+    this._renderClasses();
+    await this._setProjectFrames(project?.images || [], project?.activeFrameId);
   }
 
   _setConflictingDrafts(drafts) {
@@ -1091,13 +1165,13 @@ class SodoApp {
 
   _bindHotkeys() {
     window.addEventListener('keydown', (e) => {
-      if (this.resetting || this.importingVideo) return;
+      if (this.resetting || this.importingMedia || this.extracting) return;
       if (this.recordingAction) {
         this._finishRecordingHotkey(e);
         return;
       }
 
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      if (document.querySelector('dialog[open]') || e.target.matches?.('input, textarea, select, [contenteditable]')) return;
 
       if (e.key === 'Escape') {
         if (this.guideModal && this.guideModal.classList.contains('open')) {
@@ -1114,6 +1188,14 @@ class SodoApp {
         }
       }
 
+      if (e.key === 'Escape' && this.engine.isEditing) {
+        e.preventDefault();
+        this.engine.cancelGesture();
+        this.engine.shapes = structuredClone(this.displayedFrame.shapes.filter(shape => !isLegacyProposal(shape)));
+        this.engine.requestRender();
+        return;
+      }
+
       // Check actions
       if (this.matchesHotkey(e, 'toolBbox')) { e.preventDefault(); this.setTool('bbox'); return; }
       if (this.matchesHotkey(e, 'toolPolygon')) { e.preventDefault(); this.setTool('polygon'); return; }
@@ -1122,7 +1204,8 @@ class SodoApp {
       if (this.matchesHotkey(e, 'deleteCurrentFrame')) { e.preventDefault(); this.deleteCurrentFrame(); return; }
       if (this.matchesHotkey(e, 'prevImage')) { e.preventDefault(); this.prevImage(); return; }
       if (this.matchesHotkey(e, 'nextImage')) { e.preventDefault(); this.nextImage(); return; }
-      if (this.matchesHotkey(e, 'undo')) { e.preventDefault(); this.engine.undo(); return; }
+      if (this.matchesHotkey(e, 'redo')) { e.preventDefault(); this.stepHistory(true); return; }
+      if (this.matchesHotkey(e, 'undo')) { e.preventDefault(); this.stepHistory(); return; }
 
       if (this.matchesHotkey(e, 'copyShape')) {
         e.preventDefault();
@@ -1133,14 +1216,18 @@ class SodoApp {
 
       if (this.matchesHotkey(e, 'pasteShape')) {
         e.preventDefault();
-        if (this.clipboardShape) {
+        if (this.clipboardShape && this.engine.image && !this.editingLocked) {
           this.engine.pasteShape(this.clipboardShape);
           this.showToast('Объект вставлен на кадр.', 'info');
         }
         return;
       }
 
-      if (this.matchesHotkey(e, 'deleteShape')) { e.preventDefault(); this.engine.deleteSelectedShape(); return; }
+      if (this.matchesHotkey(e, 'deleteShape')) {
+        e.preventDefault();
+        if (this.engine.image && !this.editingLocked) this.engine.deleteSelectedShape();
+        return;
+      }
       if (this.matchesHotkey(e, 'fitScreen')) { e.preventDefault(); this.engine.fitToScreen(); return; }
       if (this.matchesHotkey(e, 'resetZoom')) { e.preventDefault(); this.engine.reset100(); return; }
       if (this.matchesHotkey(e, 'showHelp')) { e.preventDefault(); this.toggleHotkeysModal(); return; }
@@ -1158,6 +1245,10 @@ class SodoApp {
   }
 
   setTool(tool) {
+    if (this.engine.isEditing) {
+      this.showToast('Завершите фигуру или нажмите Esc перед сменой инструмента.', 'info');
+      return;
+    }
     this.engine.setActiveTool(tool);
     document.querySelectorAll('.tool-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.tool === tool);
@@ -1175,7 +1266,9 @@ class SodoApp {
     const hideGuide = localStorage.getItem('sodo_hide_guide_on_start') === 'true';
     if (!hideGuide) {
       setTimeout(() => {
-        this.openGuideModal();
+        if (!this.project.images.length && !this.project.videos.length && !document.querySelector('dialog[open]')) {
+          this.openGuideModal();
+        }
       }, 400);
     }
   }
@@ -1213,8 +1306,14 @@ class SodoApp {
       else this._checkServerAndLoadState();
     });
     this.downloadDraftButton.addEventListener('click', () => this._downloadConflictingDrafts());
-    this.resumeVideoButton.addEventListener('click', () => {
+    const showVideo = () => {
       if (this.project.currentVideoMeta) this._showVideoExtractModal(this.project.currentVideoMeta);
+    };
+    this.resumeVideoButton.addEventListener('click', showVideo);
+    this.videoSourceSelect.addEventListener('change', () => this.selectVideo(this.videoSourceSelect.value));
+    this.mediaImport = new MediaImport({
+      submit: (items, report) => this.importMedia(items, report),
+      extract: showVideo
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && this.persistence.hasPending()) this.persistence.flush();
@@ -1242,6 +1341,7 @@ class SodoApp {
         tab.classList.add('active');
         const target = document.getElementById(tab.dataset.pane);
         if (target) target.classList.add('active');
+        if (target?.id === 'paneExport') this.projectExport.refresh();
       });
     });
 
@@ -1259,21 +1359,8 @@ class SodoApp {
       });
     }
 
-    // Video Upload Inputs & Buttons
-    const videoInput = document.getElementById('videoInput');
-    document.getElementById('btnOpenVideo').addEventListener('click', () => videoInput.click());
-    const btnResetProject = document.getElementById('btnResetProject');
-    if (btnResetProject) {
-      btnResetProject.addEventListener('click', () => this.resetProject());
-    }
-    document.getElementById('btnDropzoneVideo').addEventListener('click', () => videoInput.click());
+    document.getElementById('btnResetProject').addEventListener('click', () => this.resetProject());
     document.getElementById('btnDropzoneDemoVideo').addEventListener('click', () => this.loadDemoVideo());
-
-    videoInput.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files.length > 0) {
-        this.handleVideoFile(e.target.files[0]);
-      }
-    });
 
     // Video Modal Buttons
     document.getElementById('btnCloseVideoModal').addEventListener('click', () => this.videoModal.classList.remove('open'));
@@ -1300,7 +1387,7 @@ class SodoApp {
 
     // Video Timeline Slider
     this.timelineSlider.addEventListener('input', (e) => {
-      const idx = parseInt(e.target.value, 10);
+      const idx = this.includedIndices[Number(e.target.value)];
       if (idx !== this.project.currentImageIndex) {
         this._loadImageAtIndex(idx);
       }
@@ -1335,11 +1422,24 @@ class SodoApp {
 
     // Frame Purging Actions
     document.getElementById('btnPurgeEmptyFrames').addEventListener('click', () => this.purgeEmptyFrames());
+    const purge = document.getElementById('purgeDialog');
+    purge.addEventListener('close', () => {
+      if (purge.returnValue !== 'confirm') return;
+      const frames = this.purgePreview.map(id => this.project.framesById.get(id)?.frame)
+        .filter(frame => this._isEmptyFrame(frame));
+      this._setExcluded(frames, true);
+    });
+    const deleteClass = document.getElementById('deleteClassDialog');
+    deleteClass.addEventListener('close', () => {
+      if (deleteClass.returnValue === 'confirm') {
+        this._confirmClassRemoval(this.classToDelete, document.getElementById('classReplacement').value);
+      }
+    });
     document.getElementById('btnDeleteCurrentFrame').addEventListener('click', () => this.deleteCurrentFrame());
 
     // Operator Notes Auto-Save
     this.notesInput.addEventListener('input', (e) => {
-      if (this.displayedFrame === this.project.images[this.project.currentImageIndex] && this.displayedFrame) {
+      if (this.displayedFrame?.id === this.project.selectedFrameId && !this.notesInput.disabled) {
         this.displayedFrame.user_notes = e.target.value;
         this.saveState({ frameId: this.displayedFrame.id, fields: { user_notes: e.target.value } });
       }
@@ -1365,51 +1465,12 @@ class SodoApp {
       });
     }
 
-    // Folder and File Load Inputs
-    const folderInput = document.getElementById('folderInput');
-    const fileInput = document.getElementById('fileInput');
-
-    document.getElementById('btnOpenFolder').addEventListener('click', () => folderInput.click());
-    document.getElementById('btnAddFiles').addEventListener('click', () => fileInput.click());
-    document.getElementById('btnDropzoneFolder').addEventListener('click', () => folderInput.click());
-    document.getElementById('btnDropzoneFiles').addEventListener('click', () => fileInput.click());
-
-    folderInput.addEventListener('change', (e) => this.loadFiles(e.target.files));
-    fileInput.addEventListener('change', (e) => this.loadFiles(e.target.files));
-
-    // Drag and Drop (Video or Images)
-    window.addEventListener('dragover', (e) => {
-      e.preventDefault();
-      this.dropzoneElem.classList.remove('hidden');
-      document.querySelector('.dropzone-card').classList.add('drag-over');
-    });
-
-    this.dropzoneElem.addEventListener('dragleave', (e) => {
-      if (this.project.images.length > 0 && e.target === this.dropzoneElem) {
-        this.dropzoneElem.classList.add('hidden');
-      }
-      document.querySelector('.dropzone-card').classList.remove('drag-over');
-    });
-
-    this.dropzoneElem.addEventListener('drop', (e) => {
-      e.preventDefault();
-      document.querySelector('.dropzone-card').classList.remove('drag-over');
-      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-        const file = e.dataTransfer.files[0];
-        const lower = file.name.toLowerCase();
-        if (['.mp4', '.avi', '.mkv', '.mov', '.webm', '.flv', '.wmv', '.mvp'].some(ext => lower.endsWith(ext))) {
-          this.handleVideoFile(file);
-        } else {
-          this.loadFiles(e.dataTransfer.files);
-        }
-      }
-    });
-
     // Navigation and Action buttons
     document.getElementById('btnPrevImage').addEventListener('click', () => this.prevImage());
     document.getElementById('btnNextImage').addEventListener('click', () => this.nextImage());
     document.getElementById('btnCopyPrevFrame').addEventListener('click', () => this.copyFromPreviousFrame());
-    document.getElementById('btnUndo').addEventListener('click', () => this.engine.undo());
+    this.undoButton.addEventListener('click', () => this.stepHistory());
+    this.redoButton.addEventListener('click', () => this.stepHistory(true));
     document.getElementById('btnFitScreen').addEventListener('click', () => this.engine.fitToScreen());
     document.getElementById('btnZoomIn').addEventListener('click', () => this.engine.setZoom(this.engine.scale * 1.2));
     document.getElementById('btnZoomOut').addEventListener('click', () => this.engine.setZoom(this.engine.scale / 1.2));
@@ -1457,7 +1518,6 @@ class SodoApp {
     }
 
     // Export Buttons
-    document.getElementById('btnExportStrictDossier').addEventListener('click', () => this.exportStrictDossier());
     document.getElementById('btnTopExport').addEventListener('click', () => {
       document.querySelector('.right-tab[data-pane="paneExport"]').click();
     });

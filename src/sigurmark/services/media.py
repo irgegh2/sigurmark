@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import json
+import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -9,6 +10,32 @@ from uuid import uuid4
 
 import cv2
 import numpy as np
+from PIL import Image, UnidentifiedImageError
+
+
+IMAGE_FORMATS = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp', 'BMP': '.bmp'}
+MAX_IMAGE_BYTES = 64 * 1024**2
+MAX_IMAGE_PIXELS = 80_000_000
+
+
+def source_label(filename):
+    name = filename.replace('\\', '/').rsplit('/', 1)[-1]
+    if name in ('', '.', '..') or len(name) > 255 or any(ord(char) < 32 for char in name):
+        raise VideoError('Некорректное имя файла.')
+    return name
+
+
+def copy_upload(source, length, staged):
+    if length <= 0:
+        raise VideoError('Файл пустой.')
+    with staged.open('wb') as output:
+        remaining = length
+        while remaining:
+            chunk = source.read(min(remaining, 64 * 1024))
+            if not chunk:
+                raise VideoError('Загрузка прервалась. Попробуйте ещё раз.')
+            output.write(chunk)
+            remaining -= len(chunk)
 
 
 class VideoError(ValueError):
@@ -67,33 +94,57 @@ class VideoFiles:
 
     @contextmanager
     def stage_upload(self, source, length, original_filename):
-        if length <= 0:
-            raise VideoError('Видео пустое.')
+        original_filename = source_label(original_filename)
         extension = Path(original_filename).suffix
         if not re.fullmatch(r'\.[a-zA-Z0-9]{1,10}', extension):
             extension = '.mp4'
         name = f'source_video_{uuid4().hex}{extension}'
         with TemporaryDirectory(dir=self.workspace.workspace, prefix='.video-') as scratch:
             staged = Path(scratch) / name
-            with staged.open('wb') as output:
-                remaining = length
-                while remaining:
-                    chunk = source.read(min(remaining, 64 * 1024))
-                    if not chunk:
-                        raise VideoError('Загрузка видео прервалась. Попробуйте ещё раз.')
-                    output.write(chunk)
-                    remaining -= len(chunk)
+            copy_upload(source, length, staged)
             metadata = self.probe(staged, original_filename)
             yield staged, metadata
+
+    @contextmanager
+    def stage_image(self, source, length, filename, display_path):
+        filename = source_label(filename)
+        if length > MAX_IMAGE_BYTES:
+            raise VideoError('Изображение превышает 64 МиБ.')
+        with TemporaryDirectory(dir=self.workspace.workspace, prefix='.image-') as scratch:
+            staged = Path(scratch) / 'upload'
+            copy_upload(source, length, staged)
+            try:
+                with Image.open(staged) as image:
+                    suffix = IMAGE_FORMATS.get(image.format)
+                    if suffix is None:
+                        raise VideoError('Поддерживаются JPEG, PNG, WebP и BMP.')
+                    width, height = image.size
+                    if width * height > MAX_IMAGE_PIXELS:
+                        raise VideoError('Изображение превышает 80 мегапикселей.')
+                    if image.getexif().get(274) in (5, 6, 7, 8):
+                        width, height = height, width
+                    image.load()
+            except (UnidentifiedImageError, OSError, Image.DecompressionBombError, SyntaxError) as error:
+                raise VideoError('Не удалось прочитать изображение.') from error
+            identity = uuid4().hex
+            yield staged, {
+                'id': identity, 'source_id': identity, 'name': filename,
+                'display_path': display_path or filename, 'source_kind': 'image', 'image_suffix': suffix,
+                'width': width, 'height': height, 'shapes': [], 'user_notes': '',
+            }
 
     @staticmethod
     def probe(path, original_filename):
         capture = cv2.VideoCapture(str(path))
         try:
-            total = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-            if total <= 0:
+            count = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+            fps = capture.get(cv2.CAP_PROP_FPS)
+            read, image = capture.read()
+            if not read or image is None or not math.isfinite(count) or count < 1:
                 raise VideoError('Не удалось прочитать видео.')
-            fps = capture.get(cv2.CAP_PROP_FPS) or 25.0
+            total = int(count)
+            if not math.isfinite(fps) or fps <= 0:
+                fps = 25.0
             duration = total / fps
             return {
                 'original_filename': original_filename,
@@ -103,8 +154,8 @@ class VideoFiles:
                 'fps': round(fps, 2),
                 'duration_sec': round(duration, 2),
                 'duration_formatted': format_timecode(duration),
-                'width': int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)),
-                'height': int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                'width': image.shape[1],
+                'height': image.shape[0],
             }
         finally:
             capture.release()

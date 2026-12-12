@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 
-DATABASE_VERSION = 3
+DATABASE_VERSION = 4
 
 
 class ProjectDatabase:
@@ -26,11 +26,13 @@ class ProjectDatabase:
                     version = connection.execute('PRAGMA user_version').fetchone()[0]
                     if version == 0:
                         self._initialize(connection)
-                    elif version in (1, 2):
+                    elif version in (1, 2, 3):
                         self._backup_before_upgrade(version)
-                        legacy = self.read(connection)
-                        if legacy is not None:
-                            self.write(connection, legacy)
+                        if version < 3:
+                            legacy = self.read(connection)
+                            if legacy is not None:
+                                self.write(connection, legacy)
+                        self._index_frames(connection)
                         connection.execute(f'PRAGMA user_version = {DATABASE_VERSION}')
                     elif version != DATABASE_VERSION:
                         raise ValueError('Версия базы проекта не поддерживается.')
@@ -66,10 +68,23 @@ class ProjectDatabase:
                 payload TEXT NOT NULL
             )
         ''')
+        self._index_frames(connection)
         legacy = self.read_legacy()
         if legacy is not None:
             self.write(connection, legacy)
         connection.execute(f'PRAGMA user_version = {DATABASE_VERSION}')
+
+    @staticmethod
+    def _index_frames(connection):
+        connection.execute('CREATE INDEX IF NOT EXISTS frame_position ON frames (position)')
+
+    @staticmethod
+    def append_frame(connection, frame):
+        position = connection.execute('SELECT COALESCE(MAX(position), -1) + 1 FROM frames').fetchone()[0]
+        payload = {**frame, 'sequence_idx': position + 1}
+        connection.execute('INSERT INTO frames VALUES (?, ?, ?)',
+                           (frame['id'], position, json.dumps(payload, ensure_ascii=False)))
+        return payload
 
     @staticmethod
     def metadata(connection):

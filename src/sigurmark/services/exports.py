@@ -1,5 +1,8 @@
 """Render dossier reports and publish complete dataset archives."""
 
+import errno
+from functools import cached_property, lru_cache
+import json
 import os
 from pathlib import Path
 import shutil
@@ -12,12 +15,14 @@ import zipfile
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from ..paths import BRANDING
+from .dataset import DATASET_FORMATS, confirmed_shapes, write_dataset, write_json
 from .media import cv2_imread_utf8, cv2_imwrite_utf8
 
 
+@lru_cache(maxsize=1)
 def get_system_font_paths():
     """
     Returns candidate paths for Cyrillic TrueType fonts (regular and bold) based on current OS.
@@ -129,36 +134,26 @@ def resolve_shape_meta(shape, class_map=None):
         ''
     ).strip()
 
-    if not raw_label or raw_label.lower() in ['объект', '[объект]', 'object', 'none', 'unknown']:
-        if any(k in cid.lower() for k in ['threat', 'gun', 'armed']):
-            raw_label = 'Человек с оружием'
-        elif any(k in cid.lower() for k in ['weapon', 'rifle', 'pistol', 'shotgun']):
-            raw_label = 'Оружие'
-        else:
-            raw_label = 'Человек без оружия'
+    color = cmeta.get('color') or shape.get('color') or '#3b82f6'
+    return raw_label or 'Объект', color
 
-    lbl_lower = raw_label.lower()
-    # Color differentiation:
-    # Человек без оружия: #3b82f6 (синий)
-    # Человек с оружием: #ef4444 (ярко-красный)
-    # Само оружие (Пистолет, Автомат, Дробовик, Оружие): #f59e0b (ярко-оранжевый/янтарный)
-    if shape.get('color') and shape.get('color') not in ['#3b82f6', '#3B82F6']:
-        color_val = shape['color']
-    elif cmeta.get('color'):
-        color_val = cmeta['color']
-    elif shape.get('color'):
-        color_val = shape['color']
-    else:
-        color_val = '#3b82f6'
 
-    if any(k in lbl_lower for k in ['с оружием', 'threat', 'вооружен']):
-        color_val = '#ef4444'
-    elif any(k in lbl_lower for k in ['автомат', 'пистолет', 'дробовик', 'оружие', 'нож', 'rifle', 'pistol', 'shotgun', 'knife']):
-        color_val = '#f59e0b'
-    elif any(k in lbl_lower for k in ['без оружия', 'чист', 'clean']):
-        color_val = '#3b82f6'
+def _report_frame(frame):
+    shapes = confirmed_shapes(frame)
+    return {
+        **frame, 'shapes': shapes,
+        'review_text': 'Проверено человеком' if (frame.get('automation') or {}).get('status') == 'reviewed'
+        else 'Без отметки о проверке',
+        'report_summary': f'Фигур в подтверждённой разметке: {len(shapes)}.',
+    }
 
-    return raw_label, color_val
+
+def _bounds(shape):
+    if shape.get('type') == 'polygon' and shape.get('points'):
+        xs, ys = zip(*((point['x'], point['y']) for point in shape['points']))
+        return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+    return tuple(shape.get(key, 0) for key in ('x', 'y', 'width', 'height'))
+
 
 class ExportInputError(ValueError):
     """The request or one of its source frames cannot be exported."""
@@ -168,6 +163,137 @@ class DossierExporter:
     def __init__(self, storage, projects):
         self.storage = storage
         self.projects = projects
+
+    @cached_property
+    def rar_command(self):
+        command = shutil.which('rar')
+        if not command and sys.platform == 'win32':
+            installed = Path(r'C:\Program Files\WinRAR\Rar.exe')
+            command = str(installed) if installed.is_file() else None
+        if not command:
+            return None
+        try:
+            with TemporaryDirectory(prefix='sigurmark-rar-') as name:
+                directory = Path(name)
+                (directory / 'probe.txt').write_text('SigurMark', encoding='utf-8')
+                archive = directory / 'probe.rar'
+                self._run_rar(command, archive, directory, ['probe.txt'], timeout=8)
+                return command
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    @staticmethod
+    def _run_rar(command, archive, directory, files, timeout=300):
+        subprocess.run([command, 'a', '-ep', str(archive), *files], cwd=directory,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=True)
+        with archive.open('rb') as stream:
+            if not stream.read(8).startswith(b'Rar!\x1a\x07'):
+                raise OSError('Программа RAR не создала корректный архив.')
+
+    def rar_available(self):
+        return bool(self.rar_command)
+
+    def create_selection(self, body):
+        mode, ids = body.get('mode'), body.get('frame_ids')
+        if (mode not in ('report', 'dataset') or not isinstance(ids, list) or not ids
+                or any(not isinstance(identity, str) or not identity for identity in ids)):
+            raise ExportInputError('Выберите режим экспорта и хотя бы один кадр.')
+        archive_format = body.get('archive_format', 'zip')
+        doc_format = body.get('doc_format', 'pdf')
+        dataset_format = body.get('dataset_format', 'coco')
+        include_video = body.get('include_video', False)
+        if (archive_format not in ('zip', 'rar') or doc_format not in ('pdf', 'txt')
+                or dataset_format not in DATASET_FORMATS or not isinstance(include_video, bool)
+                or (mode == 'dataset' and archive_format != 'zip') or 'revision' not in body):
+            raise ExportInputError('Выберите поддерживаемый формат.')
+        frames, classes, sources, warnings = self.projects.export_selection(
+            dict.fromkeys(ids), body.get('revision'), mode == 'report' and include_video)
+        if not frames:
+            raise ExportInputError('Нет доступных кадров. ' + ' '.join(warnings[:6]))
+
+        name = f'sigurmark_{mode}_{uuid4().hex}'
+        output = self.storage.active_exports
+        classes_by_id = {item['id']: item for item in classes if item.get('id')}
+        with TemporaryDirectory(dir=output, prefix='.sigurmark-') as scratch:
+            directory = Path(scratch)
+            draft = directory / f'{name}.zip'
+            with zipfile.ZipFile(draft, 'w', allowZip64=True) as archive:
+                if mode == 'report':
+                    items = self._write_selected_report(
+                        archive, frames, sources, directory, doc_format, classes_by_id, warnings)
+                else:
+                    items = write_dataset(archive, frames, classes, dataset_format, warnings)
+                if not items:
+                    raise ExportInputError('Ни один кадр не выгружен. ' + ' '.join(warnings[:6]))
+                write_json(archive, 'manifest.json', {
+                    'mode': mode, 'format': doc_format if mode == 'report' else dataset_format,
+                    'frames': items, 'warnings': warnings,
+                })
+            with zipfile.ZipFile(draft) as verified:
+                verified.getinfo('manifest.json')
+                if archive_format == 'rar' and self.rar_command:
+                    unpacked = directory / 'report'
+                    unpacked.mkdir()
+                    verified.extractall(unpacked)
+                    rar = draft.with_suffix('.rar')
+                    try:
+                        self._run_rar(self.rar_command, rar, unpacked, sorted(path.name for path in unpacked.iterdir()))
+                    except (OSError, subprocess.SubprocessError):
+                        warnings.append('Не удалось создать RAR. Сохранён ZIP.')
+                    else:
+                        draft = rar
+                if archive_format == 'rar' and draft.suffix == '.zip' and not self.rar_command:
+                    warnings.append('RAR недоступен. Сохранён ZIP.')
+            with draft.open('r+b') as handle:
+                os.fsync(handle.fileno())
+            archive_path = output / draft.name
+            draft.replace(archive_path)
+
+        return archive_path, {
+            'status': 'ok', 'saved_to': str(archive_path), 'archive_format': archive_path.suffix[1:],
+            'exported': len(items), 'warnings': warnings,
+        }
+
+    def _write_selected_report(self, archive, frames, sources, directory, doc_format, classes, warnings):
+        items = []
+        for index, (original, path, source_id) in enumerate(frames, 1):
+            frame = _report_frame(original)
+            label = frame.get('display_path') or frame['name']
+            if len(frame['shapes']) != len(original.get('shapes', [])):
+                warnings.append(f'Кадр «{label}» содержит старые неподтверждённые автопредложения.')
+            with TemporaryDirectory(dir=directory, prefix='frame-') as name:
+                folder = Path(name)
+                image = folder / f'{index}.jpg'
+                report = folder / f'{index}.{doc_format}'
+                try:
+                    frame['width'], frame['height'] = self._render_annotated_frame(
+                        str(path), str(image), frame['shapes'], classes)
+                    if doc_format == 'pdf':
+                        crops = self._generate_frame_crops(str(path), frame['shapes'], folder, index, classes)
+                        self._generate_frame_pdf(report, index, frame, crops)
+                    else:
+                        self._generate_frame_txt(report, index, frame, classes)
+                    if not report.is_file() or report.stat().st_size == 0:
+                        raise OSError('Не записался документ.')
+                except Exception as error:
+                    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EACCES, errno.EROFS):
+                        raise
+                    warnings.append(f'Кадр «{label}» пропущен. {error}')
+                    continue
+                archive.write(image, arcname=image.name)
+                archive.write(report, arcname=report.name, compress_type=zipfile.ZIP_DEFLATED)
+                items.append({'id': frame['id'], 'display_path': label, 'image': image.name,
+                              'document': report.name, 'source_id': source_id})
+        used_sources = {item['source_id'] for item in items}
+        originals = {identity: path for identity, path in sources.items() if identity in used_sources and path}
+        for index, (identity, path) in enumerate(originals.items(), 1):
+            stem = 'source_video' if len(originals) == 1 else f'source_video_{index}'
+            member = stem + path.suffix
+            archive.write(path, arcname=member)
+            for item in items:
+                if item['source_id'] == identity:
+                    item['video'] = member
+        return items
 
     def create(self, body):
         if not isinstance(body, dict):
@@ -219,40 +345,20 @@ class DossierExporter:
             'doc_format': doc_format,
         }
 
-    def _frame_source(self, frame):
-        name = frame.get('name') if isinstance(frame, dict) else None
-        if (not isinstance(name, str) or name in ('', '.', '..')
-                or Path(name).name != name or '\\' in name):
-            raise ExportInputError('Для экспорта указан некорректный файл кадра.')
-        kind = frame.get('source_kind')
-        extracted = self.storage.project.frames / name
-        if kind != 'demo' and extracted.is_file():
-            return extracted
-        if kind != 'video':
-            demo = self.projects.demo_directory / name
-            if demo.is_file():
-                return demo
-        raise ExportInputError(f'Файл кадра «{name}» недоступен. Архив не создан.')
-
     def _render_annotated_frame(self, src_path, dest_path, shapes, class_map=None):
         """
         Renders crisp bounding box/polygon outlines (2-3px) with exact class badges
         onto the exported frame image. ZERO interior fill! Exact class colors!
         """
         try:
-            if not os.path.exists(src_path):
-                blank = Image.new('RGB', (1280, 720), color=(40, 44, 52))
-                blank.save(dest_path, quality=95)
-                return
-
             img_bgr = cv2_imread_utf8(src_path)
             if img_bgr is None:
-                shutil.copyfile(src_path, dest_path)
-                return
+                raise OSError('Не удалось декодировать исходное изображение.')
 
             if not shapes:
-                cv2_imwrite_utf8(dest_path, img_bgr, quality=95)
-                return
+                if not cv2_imwrite_utf8(dest_path, img_bgr, quality=95):
+                    raise OSError('Не удалось записать JPEG.')
+                return img_bgr.shape[1], img_bgr.shape[0]
 
             img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
             pil_img = Image.fromarray(img_rgb)
@@ -403,27 +509,34 @@ class DossierExporter:
                 draw.text((bx1 + 6, by1 + 3), item['label'], fill=(255, 255, 255), font=font)
 
             annotated_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
-            cv2_imwrite_utf8(dest_path, annotated_bgr, quality=95)
-        except Exception as e:
-            print(f"[!] Error in _render_annotated_frame: {e}")
-            if os.path.exists(src_path):
-                shutil.copyfile(src_path, dest_path)
+            if not cv2_imwrite_utf8(dest_path, annotated_bgr, quality=95):
+                raise OSError('Не удалось записать JPEG.')
+            return annotated_bgr.shape[1], annotated_bgr.shape[0]
+        except (ValueError, TypeError, cv2.error) as error:
+            raise OSError(f'Не удалось сформировать JPG кадра. {error}') from error
 
     def _prepare_export_files(self, staging_dir, frames, doc_format, class_map):
-        # 1. Copy source video into root of staging_dir
-        source_video = self.projects.source_video()
-        if source_video is not None:
-            shutil.copyfile(source_video, Path(staging_dir) / ('source_video' + source_video.suffix))
-        else:
-            with open(os.path.join(staging_dir, "source_video.mp4"), "wb") as f:
-                f.write(b"")
+        try:
+            assets, sources = self.projects.export_media(frames)
+        except ValueError as error:
+            raise ExportInputError(str(error)) from error
 
-        # 2. Sequential export of frames & documents (1.jpg, 1.pdf, 2.jpg, 2.pdf...)
-        for idx, frame_data in enumerate(frames, 1):
+        archived = {}
+        for index, (identity, source) in enumerate(sources.items(), 1):
+            stem = 'source_video' if len(sources) == 1 else f'source_video_{index}'
+            archived[identity] = stem + source.suffix
+            shutil.copyfile(source, Path(staging_dir) / archived[identity])
+        if len(archived) > 1:
+            mapping = {f'{idx}.jpg': archived[source_id]
+                       for idx, (_, source_id) in enumerate(assets, 1) if source_id}
+            (Path(staging_dir) / 'sources.json').write_text(
+                json.dumps(mapping, ensure_ascii=False, indent=2), encoding='utf-8')
+
+        for idx, (frame_data, (source, _)) in enumerate(zip(frames, assets), 1):
+            frame_data = _report_frame(frame_data)
             frame_img_name = f"{idx}.jpg"
             frame_doc_name = f"{idx}.pdf" if doc_format == 'pdf' else f"{idx}.txt"
-
-            src_path = str(self._frame_source(frame_data))
+            src_path = str(source)
 
             dest_img_path = os.path.join(staging_dir, frame_img_name)
             shapes = frame_data.get('shapes', [])
@@ -432,7 +545,8 @@ class DossierExporter:
             crops_info = self._generate_frame_crops(src_path, shapes, staging_dir, idx, class_map)
 
             # RENDER ANNOTATED FRAME (with exact colored contours & class badges, NO interior fill)
-            self._render_annotated_frame(src_path, dest_img_path, shapes, class_map)
+            frame_data['width'], frame_data['height'] = self._render_annotated_frame(
+                src_path, dest_img_path, shapes, class_map)
 
             dest_doc_path = os.path.join(staging_dir, frame_doc_name)
             if doc_format == 'pdf':
@@ -468,7 +582,8 @@ class DossierExporter:
         zip_path = draft.with_suffix('.zip')
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(Path(staging_dir).iterdir()):
-                archive.write(path, arcname=path.name)
+                archive.write(path, arcname=path.name, compress_type=zipfile.ZIP_DEFLATED
+                              if path.suffix in ('.txt', '.json', '.pdf') else zipfile.ZIP_STORED)
         return zip_path
 
     def _generate_frame_crops(self, img_path, shapes, staging_dir, frame_seq, class_map=None):
@@ -477,7 +592,8 @@ class DossierExporter:
             return crops
 
         try:
-            with Image.open(img_path) as im:
+            with Image.open(img_path) as original:
+                im = ImageOps.exif_transpose(original).convert('RGB')
                 im_w, im_h = im.size
 
                 for s_idx, s in enumerate(shapes, 1):
@@ -517,8 +633,8 @@ class DossierExporter:
                         'color': hex_color,
                         'bbox': [x, y, w, h]
                     })
-        except Exception as e:
-            print(f"[!] Error generating crops: {e}")
+        except (OSError, ValueError, TypeError) as error:
+            raise OSError(f'Не удалось подготовить вырезки. {error}') from error
 
         return crops
 
@@ -563,7 +679,7 @@ class DossierExporter:
 
         pdf.set_text_color(15, 23, 42)
         pdf.set_font("Arial" if has_arial else "Helvetica", "B", 15)
-        pdf.cell(0, 8, "Система интеллектуальной разметки SigurMark (ООО «СигурТех»)", new_x="LMARGIN", new_y="NEXT")
+        pdf.multi_cell(0, 8, "Система интеллектуальной разметки SigurMark (ООО «СигурТех»)", new_x="LMARGIN", new_y="NEXT")
 
         pdf.set_font("Arial" if has_arial else "Helvetica", "", 10.5)
         pdf.set_text_color(71, 85, 105)
@@ -572,20 +688,18 @@ class DossierExporter:
         tc = frame_data.get('timecode', '00:00.000')
         w = frame_data.get('width', 1920)
         h = frame_data.get('height', 1080)
-        status = frame_data.get('threat_status', 'clear')
-
-        status_text = "ОБНАРУЖЕНА УГРОЗА" if status == 'threat' else ("ВНИМАНИЕ" if status == 'warning' else "ШТАТНО")
+        status_text = frame_data['review_text']
         pdf.cell(0, 6, f"Таймкод: {tc}  |  Разрешение: {w}x{h} px  |  Статус: {status_text}", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(3)
 
         pdf.set_font("Arial" if has_arial else "Helvetica", "B", 13)
         pdf.set_text_color(30, 40, 55)
-        pdf.cell(0, 8, "1. Сводка обстановки и описание кадра:", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 8, "1. Разметка и заметки", new_x="LMARGIN", new_y="NEXT")
 
         pdf.set_font("Arial" if has_arial else "Helvetica", "", 10.5)
         pdf.set_text_color(50, 60, 75)
-        summary = frame_data.get('summary') or "На кадре зафиксирована штатная обстановка."
-        pdf.multi_cell(0, 6, summary)
+        summary = frame_data['report_summary']
+        pdf.multi_cell(0, 6, summary, new_x='LMARGIN', new_y='NEXT')
 
         notes = frame_data.get('user_notes', '').strip()
         if notes:
@@ -593,7 +707,7 @@ class DossierExporter:
             pdf.set_font("Arial" if has_arial else "Helvetica", "B", 10.5)
             pdf.cell(0, 6, "Заметки оператора:", new_x="LMARGIN", new_y="NEXT")
             pdf.set_font("Arial" if has_arial else "Helvetica", "", 10)
-            pdf.multi_cell(0, 5.5, notes)
+            pdf.multi_cell(0, 5.5, notes, new_x='LMARGIN', new_y='NEXT')
 
         pdf.ln(5)
 
@@ -625,14 +739,14 @@ class DossierExporter:
                 rgb_c = _to_rgb(hex_c)
                 pdf.set_text_color(*rgb_c)
 
-                pdf.cell(0, 6, f"{idx}. {cname} | Координаты: [X:{bx}, Y:{by}, W:{bw}, H:{bh} px] | Площадь: {area:,} px²".replace(",", " "), new_x="LMARGIN", new_y="NEXT")
+                pdf.multi_cell(0, 6, f"{idx}. {cname} | Координаты: [X:{bx}, Y:{by}, W:{bw}, H:{bh} px] | Площадь: {area:,} px²".replace(",", " "), new_x="LMARGIN", new_y="NEXT")
 
                 if os.path.exists(c['crop_path']):
                     try:
                         pdf.image(c['crop_path'], w=50)
                         pdf.ln(2)
-                    except Exception as e:
-                        print(f"[!] Error inserting crop in PDF: {e}")
+                    except Exception as error:
+                        raise OSError(f'Не удалось добавить вырезку в PDF. {error}') from error
 
         pdf.output(pdf_path)
 
@@ -640,8 +754,8 @@ class DossierExporter:
         tc = frame_data.get('timecode', '00:00.000')
         w = frame_data.get('width', 1920)
         h = frame_data.get('height', 1080)
-        status = frame_data.get('threat_status', 'clear')
-        summary = frame_data.get('summary', 'Штатно')
+        status = frame_data['review_text']
+        summary = frame_data['report_summary']
         notes = frame_data.get('user_notes', '').strip()
         shapes = frame_data.get('shapes', [])
 
@@ -653,9 +767,9 @@ class DossierExporter:
             f"============================================================",
             f"Таймкод: {tc}",
             f"Разрешение кадра: {w} x {h} px",
-            f"Статус: {status.upper()}",
+            f"Статус проверки: {status}",
             f"",
-            f"СВОДКА ОБСТАНОВКИ:",
+            f"РАЗМЕТКА:",
             summary,
             f""
         ]
@@ -674,10 +788,7 @@ class DossierExporter:
 
         for idx, s in enumerate(shapes, 1):
             label, _ = resolve_shape_meta(s, class_map)
-            x = s.get('x', 0)
-            y = s.get('y', 0)
-            bw = s.get('width', 0)
-            bh = s.get('height', 0)
+            x, y, bw, bh = _bounds(s)
             area = bw * bh
             lines.append(f"{idx}. {label} | Координаты: [X={x}, Y={y}, W={bw}, H={bh} px] | Площадь: {area:,} px²".replace(",", " "))
 
