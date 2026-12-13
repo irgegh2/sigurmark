@@ -14,7 +14,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
-from sigurmark.paths import BRANDING, RESOURCES, WEB, model_asset
+from sigurmark.paths import BRANDING, RESOURCES, WEB, application_icon, model_asset
 
 
 def app_arguments(output, work):
@@ -30,8 +30,8 @@ def app_arguments(output, work):
     model = model_asset()
     if model.is_file() and not model.is_relative_to(RESOURCES):
         arguments += ['--add-data', f'{model}:sigurmark/resources/models']
-    if sys.platform == 'win32':
-        arguments += ['--icon', str(BRANDING / 'icon.ico')]
+    if sys.platform in ('win32', 'darwin'):
+        arguments += ['--icon', str(application_icon(sys.platform))]
     return [*arguments, str(ROOT / 'app.py')]
 
 

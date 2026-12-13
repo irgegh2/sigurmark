@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 /**
  * @typedef {{url: '/api/save_annotations' | '/api/project/changes', data: object}} SaveRequest
  * @typedef {{status: 'saved', revision: string, file: string}} SaveResult
@@ -13,7 +14,7 @@ class SigurMarkApi {
     const response = await fetch(path, options);
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(data.message || `Ошибка запроса (${response.status}).`);
+      const error = new Error(t(data.message) || t('Ошибка запроса ({0}).', response.status));
       error.status = response.status;
       throw error;
     }

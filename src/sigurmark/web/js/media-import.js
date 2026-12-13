@@ -1,3 +1,5 @@
+import { Task, leaveTask } from './tasks.js';
+import { t } from './i18n.js';
 const VIDEO_EXTENSIONS = /\.(mp4|mov|avi|mkv|webm|flv|wmv|m4v|mvp|mpeg|mpg|mts|m2ts|3gp)$/i;
 const IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|bmp)$/i;
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/bmp']);
@@ -28,7 +30,7 @@ async function collectEntry(entry, results) {
       for (const child of entries) await collectEntry(child, results);
     }
   } catch {
-    results.push({ name, error: 'Не удалось прочитать файл или папку.' });
+    results.push({ name, error: t('Не удалось прочитать файл или папку.') });
   }
 }
 
@@ -58,6 +60,7 @@ class MediaImport {
     this.dialog = document.getElementById('mediaImportDialog');
     this.dropArea = document.getElementById('mediaDropArea');
     this.canvas = document.querySelector('.canvas-container');
+    this.startScreen = document.getElementById('dropzoneOverlay');
     this.status = document.getElementById('mediaImportStatus');
     this.progress = document.getElementById('mediaImportProgress');
     this.results = document.getElementById('mediaImportResults');
@@ -113,10 +116,13 @@ class MediaImport {
 
   highlightDrop(active) {
     this.canvas.classList.toggle('media-drag-over', active && !this.dialog.open);
+    this.startScreen.classList.toggle('media-drag-over', active && !this.dialog.open);
     this.dropArea.classList.toggle('drag-over', active && this.dialog.open);
   }
 
   open() {
+    document.getElementById('finishMediaImport').textContent = this.results.hidden ? t('Отмена') : t('Готово');
+    if (this.busy) return this.job.show();
     if (!this.dialog.open) this.dialog.showModal();
   }
 
@@ -132,27 +138,45 @@ class MediaImport {
     this.results.hidden = true;
     this.progress.hidden = false;
     this.progress.removeAttribute('value');
-    this.status.textContent = 'Чтение списка файлов…';
+    this.status.textContent = t('Чтение списка файлов…');
+    const job = this.job = new Task('Добавляем материалы',this.status.textContent,t('Уже добавленные файлы останутся в проекте.'), () => {});
+    this.dialog.close();
+    job.show();
     try {
       const items = await collect();
+      if (!await job.acquire()) return;
       if (!items.length) {
-        this.status.textContent = 'В выбранной папке нет файлов.';
+        this.status.textContent = t('В выбранной папке нет файлов.');
+        job.finish('Ошибка','Импорт материалов',this.status.textContent);
         return;
       }
+      job.summary = items[0].name;
+      job.update(0, items.length);
       this.progress.max = items.length;
       this.progress.value = 0;
       this.results.hidden = false;
+      document.getElementById('finishMediaImport').textContent = t('Готово');
       const result = await this.submit(items, ({ name, error }, index) => {
         const row = document.createElement('li');
         row.textContent = error ? `${name} — ${error}` : name;
         (error ? this.rejected : this.added).append(row);
+        job.update(index + 1, items.length);
         this.progress.value = index + 1;
-        this.status.textContent = `Обработано ${index + 1} из ${items.length}`;
-      });
-      this.status.textContent = `Добавлено ${this.added.childElementCount}, пропущено ${this.rejected.childElementCount}.`;
+        this.status.textContent = t('Обработано {0} из {1}', index + 1, items.length);
+      }, job);
+      this.status.textContent = t('Добавлено {0}, пропущено {1}.', this.added.childElementCount, this.rejected.childElementCount);
       this.extract.hidden = !result.videoAdded;
+      if (job.stopping) this.status.textContent = t('Отменено') + ' · ' + this.status.textContent;
+      job.finish(job.stopping ? 'Отменено' : this.rejected.childElementCount ? 'С предупреждением' : 'Готово',
+        'Импорт материалов', this.status.textContent, [...this.rejected.children].slice(0,10).map(row => row.textContent).join('\n'));
+      if (job.visible) {
+        leaveTask();
+        this.dialog.showModal();
+      }
     } catch (error) {
-      this.status.textContent = error.message || 'Импорт не завершён.';
+      this.status.textContent = error.message || t('Импорт не завершён.');
+      job.finish('Ошибка', 'Импорт не завершён.', this.status.textContent, '',
+        [['Повторить', () => { leaveTask(); this.open(); }, true]]);
     } finally {
       buttons.forEach(button => { button.disabled = false; });
       this.progress.hidden = true;

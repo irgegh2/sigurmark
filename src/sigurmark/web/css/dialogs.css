@@ -1,0 +1,105 @@
+/* Desktop sheets share the editor palette. */
+dialog.modal-dialog {
+  --sheet: 660px;
+  max-width: min(var(--sheet), 94vw);
+  max-height: calc(100vh - 44px);
+  border: 0;
+  border-radius: 13px;
+  box-shadow: 0 18px 44px #06110b40;
+}
+dialog.modal-dialog::backdrop { background: #0c171360; }
+.modal-dialog .modal-header { padding: 22px 20px 4px 26px; border: 0; gap: 12px; }
+.modal-dialog .modal-title { font-size: 27px; letter-spacing: -.035em; line-height: 34px; overflow-wrap: anywhere; }
+.modal-title[tabindex="-1"]:focus { outline: none; }
+.modal-dialog .modal-close { width: 32px; height: 32px; flex: none; border-radius: 7px; font-size: 22px; line-height: 1; }
+.modal-close:hover { background: var(--bg-card); }
+.modal-dialog .modal-content { padding: 10px 26px 20px; font-size: 13px; }
+.modal-dialog .intro { font-size: 14px; color: var(--text-muted); line-height: 1.45; }
+.modal-dialog > .intro { margin: 3px 26px 21px; }
+.modal-dialog .modal-footer { margin: 0 26px; padding: 12px 0 20px; gap: 10px; }
+.modal-footer .destructive, #deleteClassDialog .btn-primary { background: #993e32; color: white; }
+.modal-dialog input:not([type="file"]), .modal-dialog select {
+  border-radius: 7px; border: 1px solid var(--border-subtle); padding: 8px 11px;
+  min-height: 37px; background: var(--bg-panel); color: var(--text-main);
+}
+.modal-dialog select { display: block; width: 100%; margin-top: 7px; }
+.modal-dialog input::placeholder { color: var(--text-muted); opacity: 1; }
+.modal-dialog .storage-fields { gap: 9px; }
+.modal-dialog .storage-path { font-size: 12px; overflow-wrap: anywhere; }
+#storageStatus { margin-top: 9px; }
+#legacyImportDialog, #videoExtractModal { --sheet: 700px; }
+#mediaImportDialog { --sheet: 720px; }
+#mediaImportDialog .media-drop-area { background: var(--bg-card); min-height: 175px; padding: 32px 12px; align-content: center; gap: 15px; }
+.media-drop-area p { font-size: 16px; font-weight: 650; }
+.media-drop-area small { font-size: 12px; color: var(--text-muted); }
+#mediaImportDialog .media-import-actions { justify-content: center; }
+#purgeDialog { --sheet: 620px; }
+#deleteClassDialog, #confirmDialog { --sheet: 585px; }
+#purgeFrameList { padding: 0; list-style: none; max-height: 154px; overflow: auto; }
+#purgeFrameList li { border-top: 1px solid var(--border-color); padding: 8px 2px; overflow-wrap: anywhere; }
+#purgeDescription, #confirmDescription, #deleteClassDescription { font-size: 14px; color: var(--text-muted); }
+#confirmDescription { margin: 8px 0 15px; }
+#videoExtractModal .modal-content { padding-block: 4px 11px; }
+.video-summary { display: flex; gap: 24px; padding: 23px 0 25px; margin-bottom: 19px; border-bottom: 1px solid var(--border-color); }
+.video-summary img { width: 38%; aspect-ratio: 16 / 9; align-self: flex-start; object-fit: contain; border-radius: 6px; background: var(--stage); }
+.video-summary h3 { font-size: 18px; margin: 6px 0; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.video-summary p, #extractSummary, #extractProgressText, #openingProject p { color: var(--text-muted); margin-top: 6px; }
+#extractForm label { font-size: 14px; font-weight: 650; }
+.frame-choices, #presets { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.frame-choices { margin: 8px 0 14px; justify-content: space-between; }
+#presets button[aria-pressed="true"] { color: white; background: var(--primary); border-color: var(--primary); }
+#inputCustomFrameCount { width: 110px; }
+#openingProject { --sheet: 544px; }
+#openingProject, #videoExtractProgress { padding: 34px; text-align: center; line-height: 1.6; }
+#openingName, #extractFile { display: block; margin-top: 10px; overflow-wrap: anywhere; }
+#videoExtractModal:has(#extractForm[hidden]) { --sheet: 615px; }
+.modal-dialog progress { display: block; width: 100%; height: 8px; border: 0; border-radius: 8px; overflow: hidden; background: var(--bg-card); accent-color: var(--accent-green); margin: 20px 0; }
+.modal-dialog progress::-webkit-progress-bar { background: var(--bg-card); }
+.modal-dialog progress::-webkit-progress-value { background: var(--accent-green); }
+.modal-dialog progress:indeterminate { appearance: none; background: linear-gradient(90deg, transparent, var(--accent-green), transparent) 100% / 200% 100% var(--bg-card); animation: progress 1.35s linear infinite; }
+.modal-dialog progress:indeterminate::-webkit-progress-bar { background: transparent; }
+@keyframes progress { to { background-position: -100% 0; } }
+
+#guideModal { --sheet: 870px; }
+.guide-layout { display: grid; grid-template-columns: 215px minmax(0, 1fr); gap: 25px; min-height: 0; height: min(375px, 55vh); margin: 0 26px 16px; }
+#guideNav, #guideContent { overflow: auto; padding: 4px; }
+#guideNav { border-right: 1px solid var(--border-color); padding-right: 14px; }
+#guideNav button { width: 100%; text-align: left; padding: 11px 12px; color: var(--text-muted); border: 0; background: transparent; border-radius: 7px; }
+#guideNav button:hover { background: var(--bg-card); }
+#guideNav button[aria-current="true"] { background: var(--selection); color: var(--selection-text); font-weight: 650; }
+#guideContent { counter-reset: step; }
+#guideContent h3 { font-size: 20px; letter-spacing: -.03em; margin-bottom: 6px; }
+#guideContent section { padding: 13px 10px 13px 0; line-height: 1.5; }
+#guideContent section + section { border-top: 1px solid var(--border-color); }
+#guideContent h4 { font-size: 15px; margin-bottom: 4px; }
+#guideContent p { color: var(--text-muted); }
+#guideNav:has(button:first-child[aria-current="true"]) + article section { padding-left: 37px; position: relative; }
+#guideNav:has(button:first-child[aria-current="true"]) + article section::before {
+  counter-increment: step; content: counter(step); position: absolute; left: 0; width: 25px; height: 25px;
+  background: var(--selection); color: var(--selection-text); font-weight: 650; border-radius: 50%; display: grid; place-items: center;
+}
+#hotkeysModal { --sheet: 830px; }
+.shortcut-filters { display: flex; justify-content: space-between; padding: 0 26px 12px; gap: 16px; }
+.shortcut-filters input { width: 350px; }
+.shortcut-filters select { width: 206px; margin: 0; }
+.shortcut-scroll { margin: 0 26px 10px; overflow: auto; height: min(378px, 54vh); }
+.shortcut-scroll table { width: 100%; border-collapse: collapse; }
+.shortcut-scroll td { border-bottom: 1px solid var(--border-color); padding: 5px 11px; font-size: 14px; }
+.shortcut-scroll td + td { text-align: right; }
+.shortcut-key { font-weight: 550; font-size: 13px; border-radius: 6px; width: 198px; min-height: 31px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-main); }
+.shortcut-key:hover:not(:disabled), .shortcut-key:focus-visible { background: var(--selection); color: var(--selection-text); }
+#shortcutMessage:not(:empty) { margin: 0 26px 10px; background: var(--selection); color: var(--selection-text); padding: 9px 12px; border-radius: 6px; }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open], details[open] .project-menu, details[open] .source-list { animation: reveal .16s ease-out; }
+  dialog[open]::backdrop, #dropzoneOverlay, #editorWorkspace, #guideContent section { animation: fade-in .18s ease-out; }
+}
+@keyframes reveal { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fade-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .modal-dialog progress:indeterminate { animation: none; background-position: 50%; }
+}
+
+#mediaImportDialog .modal-footer { justify-content: flex-end; }
+#mediaImportDialog:has(#mediaImportResults[hidden]) #finishMediaImport {
+  color: var(--text-main); background: transparent; border-color: var(--border-color);
+}

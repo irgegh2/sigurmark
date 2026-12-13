@@ -414,6 +414,42 @@ class ProjectStore:
         })
         return revision
 
+    def reconnect_image(self, staged, upload, identity, request):
+        """Fill only a missing asset slot, retaining the frame id and annotations."""
+        with self.media_lock, self.database.transaction(write=True) as connection:
+            current = self.database.metadata(connection) or {}
+            self._require_revision(current, request or {})
+            frame = self.database.frame(connection, identity)
+            if not frame:
+                raise ProjectConflict('Кадр больше не входит в проект.')
+            target = self.frame_asset(frame)
+            if (not target.resolve().is_relative_to(self.workspace.frames.resolve())
+                    or target.is_symlink() or target.exists()):
+                raise ProjectConflict('Можно подключить только отсутствующее изображение проекта.')
+            if any(frame.get(key) and frame[key] != upload[key] for key in ('width', 'height')):
+                raise ProjectConflict('Размеры изображения не совпадают с исходным кадром.')
+            suffix = target.suffix.lower().replace('.jpeg', '.jpg')
+            if suffix != upload['image_suffix'].replace('.jpeg', '.jpg'):
+                raise ProjectConflict('Выберите изображение в исходном формате.')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Hard link publishes the fully verified upload without replacing an existing file.
+            try:
+                target.hardlink_to(staged)
+            except FileExistsError:
+                raise
+            except OSError:
+                # Removable volumes may not support hard links.
+                with target.open('xb') as output:
+                    try:
+                        with staged.open('rb') as source:
+                            shutil.copyfileobj(source, output)
+                        output.flush()
+                    except OSError:
+                        output.close()
+                        target.unlink(missing_ok=True)
+                        raise
+            return self._frame(frame, frame.get('sequence_idx', 1)), current.get('revision')
+
     def add_image(self, staged, frame, request=None):
         with self._publish_media(staged, self.frame_asset(frame)) as connection:
             current = self._ensure_current(connection)
@@ -451,7 +487,16 @@ class ProjectStore:
             current['video'] = selected
             return selected, self._write_metadata(connection, current)
 
-    def add_extracted_frames(self, frames, staged, source_id, source_path, request=None):
+    def continuation_index(self, source_id, identity):
+        with self.database.transaction() as connection:
+            frame = self.database.frame(connection, identity) if isinstance(identity, str) else None
+            if (not frame or frame.get('source_id') != source_id or frame.get('source_kind') != 'video'
+                    or type(frame.get('frame_idx')) is not int):
+                raise ProjectConflict('Набор кадров изменился. Выберите видео заново.')
+            return frame['frame_idx']
+
+    def add_extracted_frames(self, frames, staged, source_id, source_path, request=None, *,
+                             partial=False, resume_after=None):
         batch = uuid4().hex
         with self._publish_media(staged, self.workspace.frames / batch) as connection:
             self._ensure_current(connection)
@@ -469,15 +514,22 @@ class ProjectStore:
                           for index, frame in enumerate(existing, 1)]
             old_frames = [frame for frame in normalized
                           if frame.get('source_id') == source_id and frame.get('source_kind') == 'video']
-            if self._has_frame_edits(old_frames):
+            if resume_after is not None:
+                if not old_frames or old_frames[-1]['id'] != resume_after:
+                    raise ProjectConflict('Набор кадров изменился. Выберите видео заново.')
+            elif partial and old_frames:
+                raise ProjectConflict("Извлечение остановлено. Предыдущие кадры сохранены.")
+            elif self._has_frame_edits(old_frames):
                 raise ProjectConflict(FRAME_REPLACEMENT_CONFLICT)
-            replaced_ids = {frame['id'] for frame in old_frames}
+            replaced_ids = set() if resume_after else {frame['id'] for frame in old_frames}
             retained = [frame for frame in normalized if frame['id'] not in replaced_ids]
             label = video.get('display_path') or video.get('original_filename') or video['source_name']
             inserted = [{**frame, 'source_id': source_id, 'media_batch': batch,
                          'display_path': f'{label} / {frame["name"]}'} for frame in frames]
             order = {frame['id']: index for index, frame in enumerate(normalized)}
             start = min((order[frame['id']] for frame in old_frames), default=len(retained))
+            if resume_after:
+                start = order[resume_after] + 1
             retained[start:start] = inserted
             saved = [{**frame, 'sequence_idx': index} for index, frame in enumerate(retained, 1)]
             snapshot = {key: val for key, val in current.items() if key not in ('last_request_id', 'reset')}

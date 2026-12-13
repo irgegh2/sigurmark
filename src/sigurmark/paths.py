@@ -13,6 +13,12 @@ DEMO_VIDEO = RESOURCES / 'demos' / 'demo_video.mp4'
 BRANDING = RESOURCES / 'branding'
 
 
+def application_icon(platform):
+    """Select the native format for the window and packaged executable."""
+    filename = {'darwin': 'icon.icns', 'win32': 'icon.ico'}.get(platform, 'icon.png')
+    return BRANDING / filename
+
+
 def installation_paths():
     if getattr(sys, 'frozen', False):
         executable_dir = Path(sys.executable).resolve().parent

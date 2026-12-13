@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from sigurmark.projects.database import ProjectDatabase
 from sigurmark.storage import EXPORTS, PROJECTS, Storage, write_json
 
 
@@ -23,6 +24,48 @@ class StorageTests(unittest.TestCase):
         path = self.root / name
         path.mkdir()
         return path
+
+    def test_appearance_is_separate_from_projects_and_storage_paths(self):
+        store = self.open()
+        self.assertEqual(store.appearance(), {})
+        values = dict(theme='system', motion=True, labels=True, crosshair=False, thumbnails=True)
+        store.save_appearance(values)
+        store.update({EXPORTS: str(self.folder('Out'))})
+        self.assertEqual(self.open().appearance(), values)
+        for invalid in [dict(values, theme='x'), dict(values, motion=1), {}, dict(values, other=True)]:
+            with self.assertRaises(ValueError):
+                store.save_appearance(invalid)
+        self.assertEqual(store.appearance(), values)
+        (store.data_dir / 'appearance.json').write_text('broken')
+        self.assertEqual(self.open().appearance(), {})
+
+    def test_editor_preferences_preserve_previous_schema_and_reject_invalid_values(self):
+        store = self.open()
+        basic = dict(theme='dark', motion=True, labels=True, crosshair=False, thumbnails=True)
+        store.save_appearance(basic)
+        self.assertEqual(self.open().appearance(), basic)
+        new = dict(basic, language='en', zoomStep=15, fps=24, history=50, fill=25, stroke=1.5,
+                   output='dataset', dataset='coco', document='pdf', resume=True, loop=True,
+                   keyLayout='both', saveDelay=500, preload=True, background='gray', confirmExclude=True,
+                   keepZoom=False, smooth=True)
+        store.save_appearance(new)
+        for key, invalid in [('fps', True), ('history', 0), ('language', 'xx'), ('preload', 1),
+                             ('saveDelay', -1), ('stroke', []), ('dataset', 'bad')]:
+            with self.assertRaises(ValueError):
+                store.save_appearance({**new, key: invalid})
+        self.assertEqual(self.open().appearance(), new)
+
+    def test_custom_hotkeys_survive_reopening_and_validate_modifiers(self):
+        store = self.open()
+        binding = dict(code='KeyJ', ctrl=False, shift=True, alt=False)
+        settings = dict(theme='light', motion=True, labels=True, crosshair=False, thumbnails=True,
+                        hotkeys={'toolBbox': binding})
+        store.save_appearance(settings)
+        for invalid in [[], {'test': {}}, {'toolBbox': dict(binding, alt=1)},
+                        {'toolBbox': dict(binding, code='')}, {'toolBbox': dict(binding, extra=True)}]:
+            with self.assertRaises(ValueError):
+                store.save_appearance(dict(settings, hotkeys=invalid))
+        self.assertEqual(self.open().appearance(), settings)
 
     def test_native_defaults_use_user_directories(self):
         home = self.folder('Home')
@@ -105,6 +148,25 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(storage.active_exports, storage.defaults[EXPORTS])
         with self.assertRaises(ValueError):
             storage.update({EXPORTS: str(storage.project.frames)})
+
+    def test_selects_saved_project_folder_for_next_start(self):
+        storage = self.open()
+        source = self.folder('Сохранённые данные')
+        chosen = source / 'current_project'
+        chosen.mkdir()
+        database = ProjectDatabase(chosen / 'sigurmark_project.sqlite3', lambda: None)
+        with database.transaction(write=True) as connection:
+            database.write(connection, {'images': [], 'classes': []})
+
+        with self.assertRaises(ValueError):
+            storage.select_project_folder(str(source.parent))
+        self.assertEqual(storage.settings()['configured'], {})
+        self.assertEqual(storage.select_project_folder(str(chosen)), {'restart_needed': True})
+        self.assertNotEqual(storage.active_projects, source)
+        reopened = self.open()
+        with reopened.project.database.open('rb') as selected:
+            self.assertEqual(selected.read(16), b'SQLite format 3\x00')
+        self.assertEqual(reopened.active_projects, source)
 
     def test_unavailable_custom_location_uses_default_and_keeps_preference(self):
         storage = self.open()

@@ -8,6 +8,7 @@ from typing import BinaryIO, Literal
 MIB = 1024 * 1024
 MAX_VIDEO_BYTES = 16 * 1024 * MIB
 JSON_LIMITS = {
+    '/api/appearance': 4096,
     '/api/storage': 16 * 1024,
     '/api/project/draft': 128 * MIB,
     '/api/project/changes': 64 * MIB,

@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 /**
  * SODO (СОДО) - High-Performance HTML5 Canvas Annotation Engine
  * Supports Pan/Zoom, Full-Screen Crosshairs, BBox with 8 resize handles,
@@ -27,6 +28,8 @@ class CanvasEngine {
     this.activeTool = 'bbox';
     this.crosshairEnabled = true;
     this.showLabels = true;
+    this.zoomStep = 1.15;
+    this.stroke = 1.5;
 
     // Data state
     this.proposals = [];
@@ -64,16 +67,34 @@ class CanvasEngine {
 
   resizeCanvas() {
     const rect = this.canvas.parentElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
     const dpr = window.devicePixelRatio || 1;
-    this.canvas.width = Math.floor(rect.width * dpr);
-    this.canvas.height = Math.floor(rect.height * dpr);
-    this.canvas.style.width = `${rect.width}px`;
-    this.canvas.style.height = `${rect.height}px`;
-    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
-    this.ctx.scale(dpr, dpr);
+    if (rect.width === this.cssWidth && rect.height === this.cssHeight && dpr === this.pixelRatio) return;
+    const oldWidth = this.cssWidth ?? rect.width;
+    const oldHeight = this.cssHeight ?? rect.height;
+    this.pixelRatio = dpr;
+    // Changing either bitmap dimension clears the entire canvas in WebKit.
+    // Clip a stable, pixel-aligned surface inside the viewport while dragging.
+    const capacity = this.bufferSize?.() ?? rect;
+    const width = Math.max(rect.width, capacity.width);
+    const height = Math.max(rect.height, capacity.height);
+    const density = Math.min(dpr, Math.sqrt(12000000 / (width * height)));
+    const pixelsWide = Math.ceil(width * density);
+    const pixelsHigh = Math.ceil(height * density);
+    if (this.canvas.width !== pixelsWide) this.canvas.width = pixelsWide;
+    if (this.canvas.height !== pixelsHigh) this.canvas.height = pixelsHigh;
+    this.canvas.style.width = pixelsWide / density + 'px';
+    this.canvas.style.height = pixelsHigh / density + 'px';
+    this.ctx.setTransform(density, 0, 0, density, 0, 0);
     this.cssWidth = rect.width;
     this.cssHeight = rect.height;
-    this.requestRender();
+    if (this.image && this.fitMode) {
+      this.fitToScreen(false);
+    } else {
+      this.panX += (rect.width - oldWidth) / 2;
+      this.panY += (rect.height - oldHeight) / 2;
+    }
+    this.render();
   }
 
   screenToImage(sx, sy) {
@@ -90,11 +111,11 @@ class CanvasEngine {
     };
   }
 
-  fitToScreen() {
+  fitToScreen(schedule = true) {
     if (!this.image || this.imageWidth <= 0 || this.imageHeight <= 0) return;
-    const padding = 40;
-    const availW = Math.max(100, this.cssWidth - padding * 2);
-    const availH = Math.max(100, this.cssHeight - padding * 2);
+    this.fitMode = true;
+    const availW = Math.max(1, this.cssWidth * .904);
+    const availH = Math.max(1, this.cssHeight - 12);
 
     const scaleW = availW / this.imageWidth;
     const scaleH = availH / this.imageHeight;
@@ -105,10 +126,11 @@ class CanvasEngine {
     this.panY = Math.round((this.cssHeight - this.imageHeight * this.scale) / 2);
 
     this.options.onZoomChange(this.scale);
-    this.requestRender();
+    if (schedule) this.requestRender();
   }
 
   setZoom(zoomFactor, centerScreenX = this.cssWidth / 2, centerScreenY = this.cssHeight / 2) {
+    this.fitMode = false;
     const oldScale = this.scale;
     const newScale = Math.min(Math.max(0.05, zoomFactor), 32.0);
     if (Math.abs(oldScale - newScale) < 0.0001) return;
@@ -132,13 +154,15 @@ class CanvasEngine {
   // --- Image & Shapes Management ---
 
   setImage(imgElement, initialShapes = []) {
+    const preserve = this.keepZoom && this.image && imgElement && !this.fitMode &&
+      this.imageWidth === imgElement.naturalWidth && this.imageHeight === imgElement.naturalHeight;
     this.image = imgElement;
     this.imageWidth = imgElement?.naturalWidth || imgElement?.width || 0;
     this.imageHeight = imgElement?.naturalHeight || imgElement?.height || 0;
     this.shapes = structuredClone(initialShapes);
     this.selectedShapeId = null;
     this.cancelGesture();
-    if (imgElement) this.fitToScreen();
+    if (imgElement && !preserve) this.fitToScreen();
     else this.requestRender();
   }
 
@@ -156,6 +180,7 @@ class CanvasEngine {
 
   setActiveTool(tool) {
     this.activeTool = tool;
+    if (this.pointerInside) this._updateCursor();
     this.requestRender();
   }
 
@@ -278,21 +303,47 @@ class CanvasEngine {
     ];
   }
 
-  findHit(imgX, imgY, screenX, screenY) {
-    const handleThreshold = 8 / this.scale; // 8 screen pixels converted to image space
+  _boxHandleAt(shape, x, y) {
+    // Use screen-space tolerances, leaving a move target even on small boxes.
+    const handles = this.getBBoxHandles(shape);
+    const [tl, top, , right, br, bottom, , left] = handles;
+    const dx = Math.min(Math.abs(x - tl.x), Math.abs(x - br.x));
+    const dy = Math.min(Math.abs(y - tl.y), Math.abs(y - br.y));
+    const inside = x >= tl.x && x <= br.x && y >= tl.y && y <= br.y;
+    if (inside && dx > (br.x - tl.x) / 4 && dy > (br.y - tl.y) / 4) return null;
 
-    // 1. Check handles of selected shape first
+    let nearest;
+    let distance = 8 / this.scale;
+    for (const handle of handles) {
+      const d = Math.hypot(x - handle.x, y - handle.y);
+      if (d <= distance) {
+        nearest = handle;
+        distance = d;
+      }
+    }
+    // Between markers, dragging the outline resizes one side.
+    const edge = 5 / this.scale;
+    if (!nearest && dx <= edge && y >= tl.y && y <= br.y) nearest = x < top.x ? left : right;
+    if (!nearest && dy <= edge && x >= tl.x && x <= br.x) nearest = y < right.y ? top : bottom;
+    return nearest && { type: 'bbox-handle', handle: nearest.name, shape, cursor: nearest.cursor };
+  }
+
+  findHit(imgX, imgY, forceDraw = false) {
+    const drawingBox = this.activeTool === 'bbox';
+    if (this.activeTool !== 'select' && !drawingBox) return null;
+    if (drawingBox && (forceDraw || this.isMouseDown || !this.selectedShapeId)) return null;
+    const handleThreshold = 8 / this.scale;
+
     if (this.selectedShapeId) {
       const selected = this.shapes.find(s => s.id === this.selectedShapeId);
       if (selected) {
         if (selected.type === 'bbox') {
-          const handles = this.getBBoxHandles(selected);
-          for (let h of handles) {
-            if (Math.hypot(imgX - h.x, imgY - h.y) <= handleThreshold) {
-              return { type: 'bbox-handle', handle: h.name, shape: selected, cursor: h.cursor };
-            }
+          const handle = this._boxHandleAt(selected, imgX, imgY);
+          if (handle) return handle;
+          if (drawingBox && this.isPointInRect(imgX, imgY, selected.x, selected.y, selected.width, selected.height)) {
+            return { type: 'shape-body', shape: selected, cursor: 'move' };
           }
-        } else if (selected.type === 'polygon' && selected.points) {
+        } else if (!drawingBox && selected.type === 'polygon' && selected.points) {
           // Vertices
           for (let i = 0; i < selected.points.length; i++) {
             const p = selected.points[i];
@@ -312,6 +363,8 @@ class CanvasEngine {
         }
       }
     }
+
+    if (drawingBox) return null;
 
     // 2. Check shapes body (in reverse z-order)
     for (let i = this.shapes.length - 1; i >= 0; i--) {
@@ -339,9 +392,18 @@ class CanvasEngine {
     window.addEventListener('mouseup', this._onMouseUp.bind(this));
     this.canvas.addEventListener('contextmenu', this._onContextMenu.bind(this));
     this.canvas.addEventListener('dblclick', this._onDoubleClick.bind(this));
+    this.canvas.addEventListener('pointerenter', () => { this.pointerInside = true; });
+    this.canvas.addEventListener('pointerleave', () => {
+      this.pointerInside = false;
+      this.hoveredShapeId = null;
+      this.requestRender();
+    });
 
     window.addEventListener('keydown', (e) => {
-      if (e.code === 'Space' && !this.spacePressed && e.target.tagName !== 'INPUT') {
+      if (e.key === 'Alt' && this.pointerInside && !e.repeat) this._updateCursor(true);
+      if (e.code === 'Space' && this.pointerInside && !this.spacePressed &&
+          !e.target.closest?.('input, textarea, select, button, summary, [contenteditable]')) {
+        e.preventDefault();
         this.spacePressed = true;
         this.canvas.style.cursor = 'grab';
       }
@@ -350,13 +412,12 @@ class CanvasEngine {
     window.addEventListener('keyup', (e) => {
       if (e.code === 'Space') {
         this.spacePressed = false;
-        this.canvas.style.cursor = this.activeTool === 'select' ? 'default' : 'crosshair';
       }
+      if ((e.key === 'Alt' || e.code === 'Space') && this.pointerInside) this._updateCursor(e.altKey);
     });
 
-    window.addEventListener('resize', () => {
-      this.resizeCanvas();
-    });
+    this.resizeObserver = new ResizeObserver(() => this.resizeCanvas());
+    this.resizeObserver.observe(this.canvas.parentElement);
   }
 
   _onWheel(e) {
@@ -365,7 +426,7 @@ class CanvasEngine {
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
 
-    const zoomDelta = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+    const zoomDelta = e.deltaY < 0 ? this.zoomStep : 1 / this.zoomStep;
     this.setZoom(this.scale * zoomDelta, mouseX, mouseY);
   }
 
@@ -389,14 +450,16 @@ class CanvasEngine {
 
     if (e.button !== 0) return; // Left click only for drawing/selecting
 
-    // --- Mode: SELECT ---
-    if (this.activeTool === 'select') {
-      const hit = this.findHit(this.mouseImgX, this.mouseImgY, this.mouseScreenX, this.mouseScreenY);
+    // Resolve the gesture once. A drag cannot turn into a new box mid-edit.
+    const hit = this.findHit(imgCoord.x, imgCoord.y, e.altKey);
+    if (hit || this.activeTool === 'select') {
       if (hit) {
+        this.canvas.style.cursor = hit.cursor;
         if (hit.type === 'bbox-handle') {
           this.activeHandle = {
             type: 'bbox-handle',
             handle: hit.handle,
+            startX: this.mouseImgX, startY: this.mouseImgY,
             shape: hit.shape,
             original: { x: hit.shape.x, y: hit.shape.y, w: hit.shape.width, h: hit.shape.height }
           };
@@ -435,6 +498,8 @@ class CanvasEngine {
 
     // --- Mode: BBOX ---
     if (this.activeTool === 'bbox') {
+      this.hoveredShapeId = null;
+      this.canvas.style.cursor = 'crosshair';
       this.isMouseDown = true;
       this.bboxStartPoint = {
         x: Math.max(0, Math.min(this.imageWidth, this.mouseImgX)),
@@ -467,6 +532,8 @@ class CanvasEngine {
   }
 
   _onMouseMove(e) {
+    if (e.target !== this.canvas && !this.isPanning && !this.isMouseDown &&
+        !this.activeHandle && !this.dragStartImg) return;
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
     this.mouseScreenY = e.clientY - rect.top;
@@ -494,29 +561,24 @@ class CanvasEngine {
     if (this.activeHandle && this.activeHandle.type === 'bbox-handle') {
       const shape = this.activeHandle.shape;
       const orig = this.activeHandle.original;
-      const curX = Math.max(0, Math.min(this.imageWidth, this.mouseImgX));
-      const curY = Math.max(0, Math.min(this.imageHeight, this.mouseImgY));
-
-      let x1 = orig.x;
-      let y1 = orig.y;
-      let x2 = orig.x + orig.w;
-      let y2 = orig.y + orig.h;
-
-      switch (this.activeHandle.handle) {
-        case 'tl': x1 = curX; y1 = curY; break;
-        case 'tc': y1 = curY; break;
-        case 'tr': x2 = curX; y1 = curY; break;
-        case 'mr': x2 = curX; break;
-        case 'br': x2 = curX; y2 = curY; break;
-        case 'bc': y2 = curY; break;
-        case 'bl': x1 = curX; y2 = curY; break;
-        case 'ml': x1 = curX; break;
+      const dx = this.mouseImgX - this.activeHandle.startX;
+      const dy = this.mouseImgY - this.activeHandle.startY;
+      const right = orig.x + orig.w;
+      const bottom = orig.y + orig.h;
+      const handle = this.activeHandle.handle;
+      // Preserve the grab offset and keep the opposite side fixed.
+      if (handle.endsWith('l')) {
+        shape.x = Math.max(0, Math.min(right - Math.min(4, orig.w), orig.x + dx));
+        shape.width = right - shape.x;
+      } else if (handle.endsWith('r')) {
+        shape.width = Math.max(Math.min(4, orig.w), Math.min(this.imageWidth - orig.x, orig.w + dx));
       }
-
-      shape.x = Math.min(x1, x2);
-      shape.y = Math.min(y1, y2);
-      shape.width = Math.abs(x2 - x1);
-      shape.height = Math.abs(y2 - y1);
+      if (handle.startsWith('t')) {
+        shape.y = Math.max(0, Math.min(bottom - Math.min(4, orig.h), orig.y + dy));
+        shape.height = bottom - shape.y;
+      } else if (handle.startsWith('b')) {
+        shape.height = Math.max(Math.min(4, orig.h), Math.min(this.imageHeight - orig.y, orig.h + dy));
+      }
       this.requestRender();
       return;
     }
@@ -555,23 +617,16 @@ class CanvasEngine {
       return;
     }
 
-    // Dynamic cursor and hover detection
-    if (this.activeTool === 'select' && !this.spacePressed) {
-      const hit = this.findHit(this.mouseImgX, this.mouseImgY, this.mouseScreenX, this.mouseScreenY);
-      if (hit) {
-        this.canvas.style.cursor = hit.cursor || 'pointer';
-        this.hoveredShapeId = hit.shape ? hit.shape.id : null;
-      } else {
-        this.canvas.style.cursor = 'default';
-        this.hoveredShapeId = null;
-      }
-    } else if (this.activeTool === 'bbox' || this.activeTool === 'polygon') {
-      if (!this.spacePressed) {
-        this.canvas.style.cursor = 'crosshair';
-      }
-    }
-
+    this._updateCursor(e.altKey);
     this.requestRender();
+  }
+
+  _updateCursor(forceDraw = false) {
+    if (this.spacePressed || this.activeHandle || this.dragStartImg) return;
+    const { x, y } = this.screenToImage(this.mouseScreenX, this.mouseScreenY);
+    const hit = this.findHit(x, y, forceDraw);
+    this.canvas.style.cursor = hit?.cursor || (this.activeTool === 'select' ? 'default' : 'crosshair');
+    this.hoveredShapeId = hit?.shape.id ?? null;
   }
 
   _onMouseUp(e) {
@@ -618,6 +673,7 @@ class CanvasEngine {
       }
       this.bboxStartPoint = null;
       if (width >= 4 && height >= 4) this.options.onShapeModified(this.shapes);
+      this._updateCursor(e.altKey);
       this.requestRender();
       return;
     }
@@ -627,6 +683,7 @@ class CanvasEngine {
       this.activeHandle = null;
       this.dragStartImg = null;
       this.options.onShapeModified(this.shapes);
+      this._updateCursor(e.altKey);
       this.requestRender();
     }
   }
@@ -700,16 +757,8 @@ class CanvasEngine {
     const imgScreenH = this.imageHeight * this.scale;
 
     ctx.save();
-    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-    ctx.fillStyle = isLight ? '#f1f5f9' : '#09090b';
-    ctx.fillRect(0, 0, w, h);
-
-    // Dim area outside image
-    ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(0, 0, 0, 0.45)';
-    ctx.fillRect(0, 0, w, h);
-
     // Draw active image with crisp rendering
-    ctx.imageSmoothingEnabled = this.scale < 3.0; // Nearest-neighbor at ultra high zoom
+    ctx.imageSmoothingEnabled = this.smooth || this.scale < 3.0;
     ctx.drawImage(this.image, imgScreen.x, imgScreen.y, imgScreenW, imgScreenH);
 
     // Image border outline
@@ -725,12 +774,12 @@ class CanvasEngine {
 
     if (this.proposals.length) {
       ctx.save();
-      ctx.strokeStyle = '#a78bfa';
-      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = '#bee6ff';
+      ctx.setLineDash([5, 4]);
       for (const proposal of this.proposals) {
         if (![proposal.x, proposal.y, proposal.width, proposal.height].every(Number.isFinite)) continue;
         const pos = this.imageToScreen(proposal.x, proposal.y);
-        ctx.lineWidth = this.selectedProposals.has(proposal.id) ? 3 : 1.5;
+        ctx.lineWidth = this.selectedProposals.has(proposal.id) ? 2 : 1.25;
         ctx.strokeRect(pos.x, pos.y, proposal.width * this.scale, proposal.height * this.scale);
       }
       ctx.restore();
@@ -749,7 +798,7 @@ class CanvasEngine {
     }
 
     // 5. Draw Crosshairs (`прицел на весь экран`)
-    if (this.crosshairEnabled && (this.activeTool === 'bbox' || this.activeTool === 'polygon') && !this.spacePressed) {
+    if (this.pointerInside && this.crosshairEnabled && (this.activeTool === 'bbox' || this.activeTool === 'polygon') && !this.spacePressed) {
       this._drawCrosshair();
     }
   }
@@ -762,22 +811,17 @@ class CanvasEngine {
 
     ctx.save();
 
-    // Pure stroke outline, ZERO interior fill (100% transparent inside)
     const baseColor = cls.color || '#3b82f6';
     ctx.strokeStyle = baseColor;
-    ctx.lineWidth = isSelected ? 3 : (isHovered ? 2.8 : 2.5);
-
-    if (isSelected) {
-      ctx.shadowColor = baseColor;
-      ctx.shadowBlur = 6;
-    }
+    ctx.lineWidth = this.stroke + (isSelected || isHovered ? 0.5 : 0);
+    if (this.fill) ctx.fillStyle = hexToRgba(baseColor, this.fill);
 
     if (shape.type === 'bbox') {
       const p1 = this.imageToScreen(shape.x, shape.y);
       const sw = shape.width * this.scale;
       const sh = shape.height * this.scale;
 
-      // Draw ONLY crisp colored border outline
+      if (this.fill) ctx.fillRect(p1.x, p1.y, sw, sh);
       ctx.strokeRect(p1.x, p1.y, sw, sh);
 
       // Resize handles if selected
@@ -794,7 +838,7 @@ class CanvasEngine {
         ctx.lineTo(pt.x, pt.y);
       }
       ctx.closePath();
-      // Draw ONLY stroke contour, no interior fill!
+      if (this.fill) ctx.fill();
       ctx.stroke();
 
       // Draw vertices
@@ -816,24 +860,21 @@ class CanvasEngine {
   }
 
   _drawAllShapeBadges() {
-    if (!this.showLabels || !this.shapes || this.shapes.length === 0) return;
+    if (!this.shapes.length && !this.proposals.length) return;
 
     const ctx = this.ctx;
     ctx.save();
-    ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace';
+    ctx.font = '500 11px system-ui, sans-serif';
 
     // 1. Collect screen bounding boxes and text metrics for each shape
     const badgeItems = [];
-    for (const shape of this.shapes) {
+    for (const [index, shape] of [...this.shapes, ...this.proposals].entries()) {
+      const proposal = index >= this.shapes.length;
       const cls = this.getClassById(shape.classId);
-      const text = cls.name || shape.label || shape.className || 'Объект';
-      const color = shape.color || cls.color || '#3b82f6';
-      const textWidth = ctx.measureText(text).width;
-      const badgeW = Math.round(textWidth + 12);
-      const badgeH = 18;
 
       let sx1, sy1, sx2, sy2;
-      if (shape.type === 'bbox') {
+      if (proposal || shape.type === 'bbox') {
+        if (![shape.x, shape.y, shape.width, shape.height].every(Number.isFinite)) continue;
         const p1 = this.imageToScreen(shape.x, shape.y);
         const sw = shape.width * this.scale;
         const sh = shape.height * this.scale;
@@ -858,10 +899,14 @@ class CanvasEngine {
         continue;
       }
 
+      if (sx2 <= 0 || sx1 >= this.cssWidth || sy2 <= 0 || sy1 >= this.cssHeight) continue;
+      const label = proposal ? `${shape.className || shape.label || t('Объект')} · ${t('предложение')}` : cls.name || shape.label || shape.className || t('Объект');
+      const color = proposal ? '#bee6ff' : '#f1f8f3';
+      const badgeW = Math.round(ctx.measureText(label).width + 12);
+      const badgeH = 18;
       const area = Math.max(1, (sx2 - sx1) * (sy2 - sy1));
       badgeItems.push({
-        shape,
-        text,
+        text: label,
         color,
         badgeW,
         badgeH,
@@ -954,15 +999,12 @@ class CanvasEngine {
       };
       placedBadges.push(finalRect);
 
-      // Render Badge: solid dark background with class border and crisp white text
-      ctx.fillStyle = 'rgba(12, 16, 23, 0.90)';
-      ctx.fillRect(finalRect.x1, finalRect.y1, badgeW, badgeH);
-
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(finalRect.x1, finalRect.y1, badgeW, badgeH);
-
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = '#0c1713';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(finalRect.x1, finalRect.y1, badgeW, badgeH, 3);
+      else ctx.rect(finalRect.x1, finalRect.y1, badgeW, badgeH);
+      ctx.fill();
+      ctx.fillStyle = color;
       ctx.fillText(text, finalRect.x1 + 6, finalRect.y1 + 13);
     }
 
@@ -995,14 +1037,14 @@ class CanvasEngine {
   _drawBBoxHandles(shape) {
     const handles = this.getBBoxHandles(shape);
     const ctx = this.ctx;
-    const handleRadius = 4.5;
+    const handleRadius = 3;
 
     ctx.save();
     handles.forEach(h => {
       const sp = this.imageToScreen(h.x, h.y);
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#3b82f6';
-      ctx.lineWidth = 2;
+      ctx.fillStyle = '#d7f0e2';
+      ctx.strokeStyle = '#18362b';
+      ctx.lineWidth = 1;
       ctx.fillRect(sp.x - handleRadius, sp.y - handleRadius, handleRadius * 2, handleRadius * 2);
       ctx.strokeRect(sp.x - handleRadius, sp.y - handleRadius, handleRadius * 2, handleRadius * 2);
     });

@@ -1,10 +1,14 @@
 """User data locations and the active workspace."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import sqlite3
 import sys
+import time
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 
@@ -190,6 +194,48 @@ class Storage:
         self.next_projects = next_projects
         self.active_exports = next_exports
 
+    @staticmethod
+    def _checked_appearance(value):
+        required = {'theme', 'motion', 'labels', 'crosshair', 'thumbnails'}
+        flags = required - {'theme'} | {'resume', 'confirmExclude', 'keepZoom', 'smooth', 'loop', 'preload'}
+        choices = {
+            'theme': ('light', 'dark', 'system'), 'language': ('ru', 'en'),
+            'background': ('forest', 'black', 'gray'), 'zoomStep': (5, 15, 25),
+            'stroke': (1, 1.5, 2, 3), 'fill': (0, 10, 25, 40),
+            'fps': (1, 2, 5, 10, 15, 24, 30), 'keyLayout': ('both', 'en', 'ru'),
+            'saveDelay': (250, 500, 1000, 2000), 'history': (20, 50, 100),
+            'output': ('report', 'dataset'), 'document': ('pdf', 'txt'),
+            'dataset': ('yolo', 'coco', 'voc'),
+        }
+        if (not isinstance(value, dict) or not required.issubset(value)
+                or set(value) - flags - choices.keys() - {'hotkeys'}
+                or any(type(value[key]) is not bool for key in flags.intersection(value))
+                or any(type(value[k]) is bool or value[k] not in choices[k]
+                       for k in choices.keys() & value.keys())):
+            raise ValueError('Проверьте параметры интерфейса.')
+        bindings = value.get('hotkeys', {})
+        if not isinstance(bindings, dict) or len(bindings) > 24:
+            raise ValueError('Проверьте сочетания клавиш.')
+        for name, binding in bindings.items():
+            if (not re.fullmatch(r'[a-zA-Z]{1,32}', name)
+                    or not isinstance(binding, dict)
+                    or binding.keys() != {'code', 'alt', 'ctrl', 'shift'}
+                    or not isinstance(binding['code'], str)
+                    or not re.fullmatch(r'[a-zA-Z0-9]{1,32}', binding['code'])
+                    or any(type(binding[k]) is not bool for k in ('alt', 'ctrl', 'shift'))):
+                raise ValueError('Проверьте сочетания клавиш.')
+        return value
+
+    def appearance(self):
+        try:
+            raw = (self.data_dir / 'appearance.json').read_text(encoding='utf-8')
+            return self._checked_appearance(json.loads(raw))
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    def save_appearance(self, value):
+        write_json(self.data_dir / 'appearance.json', self._checked_appearance(value))
+
     def settings(self):
         return {
             'configured': self.preferences,
@@ -198,6 +244,50 @@ class Storage:
             'project_restart_needed': self.next_projects != self.active_projects,
             'warnings': self.warnings,
         }
+
+    def recent_projects(self, current):
+        """Keep only display metadata. Never trust a history entry when opening a project."""
+        file = self.data_dir / 'recent-projects.json'
+        try:
+            rows = json.loads(file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            rows = []
+        path = str(self.active_projects)
+        history = [row for row in (rows if isinstance(rows, list) else [])
+                   if isinstance(row, dict) and isinstance(row.get('path'), str)
+                   and isinstance(row.get('title'), str) and row['path'] != path][:11]
+        title = current.get('title')
+        if isinstance(title, str) and title.strip():
+            row = {'path': path, 'title': title[:512], 'opened': int(time.time())}
+            for key in ('count', 'position'):
+                number = current.get(key)
+                row[key] = number if type(number) is int and number >= 0 else 0
+            write_json(file, [row, *history])
+        return [{'available': (Path(row['path']) / 'current_project' / 'sigurmark_project.sqlite3').is_file(),
+                 **row} for row in history]
+
+    def select_project_folder(self, value):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError('Укажите полный путь к папке сохранённого проекта.')
+        folder = self._outside_installation(value.strip())
+        if folder.name == 'current_project' and (folder / 'sigurmark_project.sqlite3').is_file():
+            folder = folder.parent
+        workspace = WorkspacePaths(folder / 'current_project')
+        self._validate_workspace(workspace)
+        if not workspace.database.is_file():
+            raise ValueError('В выбранной папке нет сохранённого проекта SigurMark.')
+        from .projects.database import DATABASE_VERSION
+
+        try:
+            with closing(sqlite3.connect(workspace.database.as_uri() + '?mode=ro', uri=True)) as connection:
+                version = connection.execute('PRAGMA user_version').fetchone()[0]
+                table = connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project'").fetchone()
+        except sqlite3.Error as error:
+            raise ValueError('Не удалось прочитать файл проекта SigurMark.') from error
+        if not table or not 1 <= version <= DATABASE_VERSION:
+            raise ValueError('Эта версия файла проекта не поддерживается.')
+        self.update({PROJECTS: str(folder)})
+        return {'restart_needed': folder != self.active_projects}
 
     def export_destination(self, path):
         if not isinstance(path, str):

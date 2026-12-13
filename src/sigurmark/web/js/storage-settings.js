@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { sigurmarkApi } from './api.js';
 
 class StorageSettings {
@@ -7,6 +8,11 @@ class StorageSettings {
     this.saveButton = document.getElementById('saveStorage');
     this.resetButton = document.getElementById('resetStorage');
     this.status = document.getElementById('storageStatus');
+    this.restart = document.getElementById('restartStorage');
+    this.restart.onclick = async () => {
+      try { await window.pywebview.api.restart_for_project(); }
+      catch (error) { this.error.textContent = error.message; }
+    };
     this.error = document.getElementById('storageError');
     this.paths = {
       projects_dir: document.getElementById('activeProjects'),
@@ -14,6 +20,7 @@ class StorageSettings {
     };
     this.pickers = [...this.dialog.querySelectorAll('[data-pick-storage]')];
     this.data = null;
+    this.restart.hidden = true;
     this.busy = false;
 
     document.querySelectorAll('[data-open-storage]').forEach(button => {
@@ -27,7 +34,7 @@ class StorageSettings {
     });
     this.resetButton.addEventListener('click', () => {
       for (const key of Object.keys(this.paths)) this.input(key).value = '';
-      this.status.textContent = 'Нажмите «Сохранить», чтобы использовать стандартные папки.';
+      this.status.textContent = t('Нажмите «Сохранить», чтобы использовать стандартные папки.');
       this.error.textContent = '';
     });
     this.pickers.forEach(button => {
@@ -65,26 +72,30 @@ class StorageSettings {
       const input = this.input(key);
       input.value = data.configured[key] || '';
       input.placeholder = data.defaults[key];
-      this.paths[key].textContent = `Сейчас используется ${data.active[key]}`;
+      input.title = input.value || input.placeholder;
+      this.paths[key].textContent = data.active[key] === input.title ? '' : t('Сейчас используется ') + data.active[key];
     }
+    this.restart.hidden = !(data.project_restart_needed && window.pywebview?.api?.restart_for_project);
+    this.status.classList.toggle('notice', data.project_restart_needed);
     const message = data.project_restart_needed
-      ? 'Папка проектов изменится при следующем запуске. Прежние файлы останутся на месте.'
-      : (saved ? 'Настройки сохранены.' : '');
+      ? t('Папка проектов изменится при следующем запуске. Прежние файлы останутся на месте.')
+      : (saved ? t('Настройки сохранены.') : t('Смена папки проектов вступит в силу после перезапуска.'));
     this.status.textContent = [message, ...data.warnings].filter(Boolean).join(' ');
   }
 
   async open() {
     if (this.dialog.open || this.busy) return;
     this.data = null;
+    this.restart.hidden = true;
     this.error.textContent = '';
-    this.status.textContent = 'Загрузка настроек…';
+    this.status.textContent = t('Загрузка настроек…');
     this.setBusy(true);
     this.dialog.showModal();
     try {
       this.show(await this.request());
     } catch (error) {
       this.status.textContent = '';
-      this.error.textContent = 'Не удалось прочитать папки. Проверьте, что SigurMark запущен.';
+      this.error.textContent = t('Не удалось прочитать папки. Проверьте, что SigurMark запущен.');
     } finally {
       this.setBusy(false);
     }
@@ -97,7 +108,7 @@ class StorageSettings {
       const path = await window.pywebview.api.choose_storage_directory(input.value || this.data.active[key]);
       if (path) input.value = path;
     } catch (error) {
-      this.error.textContent = 'Окно выбора папки не открылось. Введите полный путь.';
+      this.error.textContent = t('Окно выбора папки не открылось. Введите полный путь.');
     } finally {
       this.setBusy(false);
     }
@@ -111,7 +122,7 @@ class StorageSettings {
       const chosen = value.trim() ? value : null;
       if (chosen !== (this.data.configured[key] || null)) changes[key] = chosen;
     }
-    if (!Object.keys(changes).length) return;
+    if (!Object.keys(changes).length) return this.dialog.close();
     this.error.textContent = '';
     this.setBusy(true);
     try {
@@ -121,7 +132,7 @@ class StorageSettings {
         body: JSON.stringify(changes)
       }), true);
     } catch (error) {
-      this.error.textContent = error.message || 'Не удалось сохранить папки.';
+      this.error.textContent = error.message || t('Не удалось сохранить папки.');
     } finally {
       this.setBusy(false);
     }

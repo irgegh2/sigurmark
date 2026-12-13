@@ -1,21 +1,40 @@
 """Video sources, upload staging and frame extraction."""
 
+from bisect import bisect_right
 from contextlib import contextmanager
+from functools import lru_cache
+from io import BytesIO
 import json
 import math
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from threading import BoundedSemaphore
 from uuid import uuid4
 
 import cv2
 import numpy as np
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 
 IMAGE_FORMATS = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp', 'BMP': '.bmp'}
 MAX_IMAGE_BYTES = 64 * 1024**2
 MAX_IMAGE_PIXELS = 80_000_000
+_thumbnail_workers = BoundedSemaphore(2)
+
+
+@lru_cache(maxsize=256)
+def frame_thumbnail(asset, file_signature):
+    """Return a small JPEG, invalidated by the source file's stat signature."""
+    with _thumbnail_workers, Image.open(asset) as image:
+        if image.width * image.height > MAX_IMAGE_PIXELS:
+            raise ValueError('Изображение слишком большое.')
+        image.draft('RGB', (384, 216))
+        preview = ImageOps.exif_transpose(image)
+        preview.thumbnail((192, 108))
+        output = BytesIO()
+        preview.convert('RGB').save(output, 'JPEG', quality=76)
+        return output.getvalue()
 
 
 def source_label(filename):
@@ -69,6 +88,7 @@ def format_timecode(seconds):
 class VideoFiles:
     def __init__(self, workspace):
         self.workspace = workspace
+        self.extraction_progress = None
 
     def legacy_metadata(self):
         try:
@@ -161,6 +181,27 @@ class VideoFiles:
             capture.release()
 
     @staticmethod
+    @lru_cache(maxsize=12)
+    def video_preview(source, signature):
+        with _thumbnail_workers:
+            capture = cv2.VideoCapture(str(source))
+            try:
+                read, image = capture.read()
+                if not read or image is None:
+                    raise VideoError('Нет кадра для предпросмотра.')
+                height, width = image.shape[:2]
+                scale = min(1, 490 / width, 276 / height)
+                if scale < 1:
+                    image = cv2.resize(image, (max(1, round(width * scale)), max(1, round(height * scale))),
+                                       interpolation=cv2.INTER_AREA)
+                ok, data = cv2.imencode('.jpg', image)
+                if not ok:
+                    raise VideoError('Нет кадра для предпросмотра.')
+                return data.tobytes()
+            finally:
+                capture.release()
+
+    @staticmethod
     def _indices(total, requested):
         try:
             count = int(requested)
@@ -173,7 +214,7 @@ class VideoFiles:
         return tuple(int(index * (total - 1) / (count - 1)) for index in range(count))
 
     @contextmanager
-    def stage_frames(self, source, count):
+    def stage_frames(self, source, count, cancelled=None, *, after_index=-1):
         if source is None:
             raise VideoError('Загрузите видео перед раскадровкой.')
         capture = cv2.VideoCapture(str(source))
@@ -188,7 +229,13 @@ class VideoFiles:
                 indices = self._indices(total, count)
                 frames = []
                 next_index = 0
-                for index in indices:
+                offset = bisect_right(indices, after_index)
+                if offset == len(indices):
+                    raise VideoError('Последний кадр уже извлечён.')
+                self.extraction_progress = (offset, len(indices))
+                for number, index in enumerate(indices[offset:], offset + 1):
+                    if cancelled and cancelled():
+                        break
                     if index != next_index:
                         capture.set(cv2.CAP_PROP_POS_FRAMES, index)
                     read, image = capture.read()
@@ -196,10 +243,10 @@ class VideoFiles:
                         next_index = None
                         continue
                     next_index = index + 1
-                    number = len(frames) + 1
                     name = f'frame_{number:04d}.jpg'
                     if not cv2_imwrite_utf8(staged / name, image):
                         continue
+                    self.extraction_progress = (number, len(indices))
                     timecode = format_timecode(index / fps)
                     frames.append({
                         'id': uuid4().hex,
@@ -216,8 +263,9 @@ class VideoFiles:
                         'threat_status': 'clear',
                         'summary': f'Таймкод: {timecode}. Кадр {number} из {len(indices)}.',
                     })
-                if not frames:
+                if not frames and not (cancelled and cancelled()):
                     raise VideoError('Не удалось извлечь кадры.')
                 yield frames, staged
         finally:
+            self.extraction_progress = None
             capture.release()

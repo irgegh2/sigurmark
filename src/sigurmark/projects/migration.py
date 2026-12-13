@@ -165,6 +165,8 @@ class LegacyMigration:
         missing = [frame['name'] for frame in images if store._frame(frame, 0)['missing_media']]
         return {
             'frames': len(images),
+            'shapes': sum(len(frame.get('shapes') or []) for frame in images),
+            'notes': sum(bool(frame.get('user_notes')) for frame in images),
             'missing_frames': missing,
             'missing_video': bool(metadata and not store.media.source(metadata, legacy=False)),
         }

@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { sigurmarkApi } from './api.js';
 
 class ProjectPersistence {
@@ -18,15 +19,16 @@ class ProjectPersistence {
     this.journalPresent = false;
   }
 
-  async load() {
+  async load(chooseDraft) {
     this.enabled = false;
     let [data, { drafts }] = await Promise.all([
       this.api.request('/api/project'),
       this.api.request('/api/project/draft')
     ]);
     this.adopt(data.revision);
-    const recoverable = drafts.find(({ state }) => state.revision === data.revision ||
+    let recoverable = drafts.find(({ state }) => state.revision === data.revision ||
       (state.request && state.request.data.requestId === data.project?.last_request_id));
+    if (recoverable && chooseDraft && !(await chooseDraft(recoverable))) recoverable = null;
     this.onConflicts(drafts.filter(draft => draft !== recoverable));
     if (recoverable) {
       this.draftId = recoverable.id;
@@ -34,8 +36,8 @@ class ProjectPersistence {
       const { request, pending } = recoverable.state;
       this.failedRequest = request && request.data.requestId !== data.project?.last_request_id ? request : null;
       this.pending = pending && { ...pending, frames: new Map(pending.frames) };
-      this.onStatus('Восстановление последних правок…');
-      if (!(await this.writePending())) throw new Error('Не удалось восстановить последние правки. Повторите сохранение.');
+      this.onStatus(t('Восстановление последних правок…'));
+      if (!(await this.writePending())) throw new Error(t('Не удалось восстановить последние правки. Повторите сохранение.'));
       data = await this.api.request('/api/project');
       this.adopt(data.revision);
     }
@@ -67,10 +69,10 @@ class ProjectPersistence {
       if ('activeFrameId' in change) pending.activeFrameId = change.activeFrameId;
       if (change.palette) pending.palette = change.palette;
     }
-    this.onStatus('Сохранение…');
+    this.onStatus(t('Сохранение…'));
     this.updateJournal();
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.flush(), 250);
+    this.timer = setTimeout(() => this.flush(), this.saveDelay ?? 250);
   }
 
   updateJournal() {
@@ -84,7 +86,7 @@ class ProjectPersistence {
       this.journalDirty = false;
       const pending = this.pending && { ...this.pending, frames: [...this.pending.frames] };
       const state = pending || this.failedRequest
-        ? { revision: this.revision, request: this.failedRequest, pending }
+        ? { revision: this.revision, request: this.failedRequest, pending, updated: Date.now() }
         : null;
       if (!state && !this.journalPresent) continue;
       if (state) this.journalPresent = true;
@@ -92,7 +94,7 @@ class ProjectPersistence {
         await this.api.post('/api/project/draft', { id: this.draftId, state }, 3000);
         this.journalPresent = Boolean(state);
       } catch {
-        if (state) this.onStatus('Черновик не записался. Сохранение проекта ещё не подтверждено.');
+        if (state) this.onStatus(t('Черновик не записался. Сохранение проекта ещё не подтверждено.'));
       }
     }
   }
@@ -117,13 +119,13 @@ class ProjectPersistence {
           await this.send(this.failedRequest);
           this.failedRequest = null;
         } catch (error) {
-          this.onStatus(error.message || 'Не удалось сохранить правки.', true);
+          this.onStatus(error.message || t('Не удалось сохранить правки.'), true);
           return false;
         }
       }
       if (this.journalPresent) await this.updateJournal();
     } while (this.pending);
-    this.onStatus('Сохранено');
+    this.onStatus(t('Сохранено'));
     return true;
   }
 
@@ -150,7 +152,7 @@ class ProjectPersistence {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay));
       try {
         const data = await this.api.sendSave(request);
-        if (typeof data.revision !== 'string') throw new Error('Сервер не подтвердил сохранение.');
+        if (typeof data.revision !== 'string') throw new Error(t('Сервер не подтвердил сохранение.'));
         this.adopt(data.revision);
         return;
       } catch (error) {

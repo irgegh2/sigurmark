@@ -45,6 +45,133 @@ class LocalServerTests(unittest.TestCase):
             with error:
                 return error.code, json.load(error)
 
+    def test_reconnect_only_matching_missing_frame(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            data = self._image_bytes('green')
+            _, uploaded = self._import_media(server, 'pallet.jpg', data)
+            identity = uploaded['frame']['id']
+            path = server.projects.frame_asset(uploaded['frame'])
+            headers = {'Content-Type': 'application/octet-stream', 'X-Media-Kind': 'image',
+                       'X-Missing-Frame': identity, 'X-File-Name': 'pallet.jpg',
+                       'X-Project-Revision': uploaded['revision']}
+            self.assertEqual(self.request(server, '/api/media/import', data, headers)[0], 409)
+            path.unlink()
+            self.assertEqual(self.request(server, '/api/media/import', self._image_bytes('red','PNG'), headers)[0], 409)
+            self.assertFalse(path.exists())
+            status, restored = self.request(server, '/api/media/import', data, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(restored['frame']['id'], identity)
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(len(server.projects.load()['project']['images']), 1)
+
+    def test_recent_projects_use_the_active_path_and_skip_duplicates(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            for title in ['A', 'B']:
+                status, result = self.request(server, '/api/project/recent',
+                                              {'title': title, 'path': 'ignored', 'position': 1})
+                self.assertEqual((status, result), (200, {'projects': []}))
+            rows = json.loads((Path(directory) / 'recent-projects.json').read_text())
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['title'], 'B')
+            self.assertEqual(rows[0]['path'], str(server.storage.active_projects))
+
+    def test_stopped_extraction_keeps_first_batch_and_protects_existing_frames(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            _, demo = self.request(server, '/api/video/demo_load?scene=terminal')
+            video = demo['video']
+            source = server.projects.source_video()
+            for attempt in range(2):
+                def stopped():
+                    return server.media.extraction_progress[0] == 2
+
+                with server.media.stage_frames(source, 8, stopped) as (frames, staged):
+                    self.assertEqual(len(frames), 2)
+                    if attempt:
+                        from sigurmark.projects.store import ProjectConflict
+                        with self.assertRaises(ProjectConflict):
+                            server.projects.add_extracted_frames(
+                                frames, staged, video['source_id'], source, partial=True)
+                    else:
+                        server.projects.add_extracted_frames(frames, staged, video['source_id'], source, partial=True)
+                        first = frames[0]['id']
+                self.assertEqual(server.projects.load()['project']['images'][0]['id'], first)
+
+            last = server.projects.load()['project']['images'][-1]['id']
+            status, state = self.request(server, '/api/project/changes', {
+                'revision': server.projects.load()['revision'], 'requestId': 'keep-resumed-note',
+                'frames': [{'id': first, 'changes': {'user_notes': 'Старт'}}],
+            })
+            self.assertEqual(status, 200)
+            status, resumed = self.request(server, '/api/video/extract', {
+                'count': 8, 'source_id': video['source_id'], 'resume_after': last, 'revision': state['revision']})
+            self.assertEqual(status, 200, resumed)
+            self.assertEqual(resumed['total_extracted'], 6)
+            self.assertEqual(resumed['frames'][0]['user_notes'], 'Старт')
+            self.assertEqual(len({f['frame_idx'] for f in resumed['frames']}), 8)
+            self.assertTrue(all(server.projects.frame_asset(f).is_file() for f in resumed['frames']))
+
+    def test_only_matching_export_can_stop_and_it_does_not_publish_an_archive(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            _, image = self._import_media(server, 'pallet.jpg', self._image_bytes('green'))
+            started, release = Event(), Event()
+            tracked = server.exporter._tracked
+
+            def pause(frames):
+                started.set()
+                release.wait(timeout=2)
+                yield from tracked(frames)
+
+            server.exporter._tracked = pause
+            payload = {'mode': 'dataset', 'job': 'archive', 'revision': image['revision'],
+                       'frame_ids': [image['frame']['id']]}
+            with ThreadPoolExecutor(1) as pool:
+                result = pool.submit(self.request, server, '/api/export', payload)
+                self.assertTrue(started.wait(timeout=2))
+                for job, expected in [('wrong', False), ('archive', True)]:
+                    self.assertEqual(self.request(server, '/api/export/cancel', {'job': job})[1],
+                                     {'cancelled': expected})
+                release.set()
+                self.assertEqual(result.result(), (200, {'cancelled': True}))
+            self.assertFalse(list(server.storage.active_exports.glob('*.zip')))
+
+    def test_video_preview_and_extraction_progress(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            status, data = self.request(server, '/api/video/demo_load?scene=terminal')
+            self.assertEqual(status, 200)
+            video = data['video']
+            self.assertEqual(video['total_frames'], 96)
+            identity = quote(video['source_id'], safe='')
+            base = f'http://127.0.0.1:{server.server_port}'
+            with urlopen(f'{base}/video-preview/{identity}', timeout=3) as response:
+                self.assertEqual(response.headers.get_content_type(), 'image/jpeg')
+                with Image.open(BytesIO(response.read())) as preview:
+                    self.assertLessEqual(preview.width, 490)
+                    self.assertLessEqual(preview.height, 276)
+            with self.assertRaises(HTTPError) as error:
+                urlopen(f'{base}/video-preview/unknown', timeout=3)
+            self.assertEqual(error.exception.code, 404)
+            with server.media.stage_frames(server.projects.source_video(), 3):
+                self.assertEqual(self.request(server, '/api/video/progress')[1], {'done': 3, 'total': 3})
+            self.assertEqual(self.request(server, '/api/video/progress')[1], {'done': 0, 'total': 0})
+
+    def test_timeline_thumbnail_does_not_replace_original(self):
+        with TemporaryDirectory() as directory, self.server(Path(directory)) as server:
+            upload = BytesIO()
+            Image.new('RGB', (1600, 900), '#185b4a').save(upload, 'PNG')
+            original = upload.getvalue()
+            status, data = self.request(server, '/api/media/import', original, {
+                'Content-Type': 'application/octet-stream', 'X-Media-Kind': 'image', 'X-File-Name': 'terminal.png',
+            })
+            self.assertEqual(status, 200)
+            identity = quote(data['frame']['id'], safe='')
+            base = f'http://127.0.0.1:{server.server_port}'
+            with urlopen(f'{base}/thumbnails/{identity}', timeout=3) as response:
+                self.assertEqual(response.headers.get_content_type(), 'image/jpeg')
+                with Image.open(BytesIO(response.read())) as thumbnail:
+                    self.assertEqual(thumbnail.size, (192, 108))
+            with urlopen(f'{base}/frames/{identity}', timeout=3) as response:
+                self.assertEqual(response.read(), original)
+
     def test_long_job_allows_reads_and_autosave_but_rejects_competing_media_write(self):
         started = Event()
         finish = Event()

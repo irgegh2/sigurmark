@@ -155,6 +155,10 @@ def _bounds(shape):
     return tuple(shape.get(key, 0) for key in ('x', 'y', 'width', 'height'))
 
 
+class ExportCancelled(Exception):
+    pass
+
+
 class ExportInputError(ValueError):
     """The request or one of its source frames cannot be exported."""
 
@@ -162,6 +166,8 @@ class ExportInputError(ValueError):
 class DossierExporter:
     def __init__(self, storage, projects):
         self.storage = storage
+        self.progress = None
+        self.active_job = None
         self.projects = projects
 
     @cached_property
@@ -193,6 +199,17 @@ class DossierExporter:
     def rar_available(self):
         return bool(self.rar_command)
 
+    def _check_cancelled(self):
+        if self.active_job and self.active_job[1].is_set():
+            raise ExportCancelled()
+
+    def _tracked(self, frames):
+        self.progress = (0, len(frames))
+        for index, frame in enumerate(frames, 1):
+            self._check_cancelled()
+            yield frame
+            self.progress = (index, len(frames))
+
     def create_selection(self, body):
         mode, ids = body.get('mode'), body.get('frame_ids')
         if (mode not in ('report', 'dataset') or not isinstance(ids, list) or not ids
@@ -220,9 +237,9 @@ class DossierExporter:
             with zipfile.ZipFile(draft, 'w', allowZip64=True) as archive:
                 if mode == 'report':
                     items = self._write_selected_report(
-                        archive, frames, sources, directory, doc_format, classes_by_id, warnings)
+                        archive, self._tracked(frames), sources, directory, doc_format, classes_by_id, warnings)
                 else:
-                    items = write_dataset(archive, frames, classes, dataset_format, warnings)
+                    items = write_dataset(archive, self._tracked(frames), classes, dataset_format, warnings)
                 if not items:
                     raise ExportInputError('Ни один кадр не выгружен. ' + ' '.join(warnings[:6]))
                 write_json(archive, 'manifest.json', {
@@ -246,6 +263,7 @@ class DossierExporter:
                     warnings.append('RAR недоступен. Сохранён ZIP.')
             with draft.open('r+b') as handle:
                 os.fsync(handle.fileno())
+            self._check_cancelled()
             archive_path = output / draft.name
             draft.replace(archive_path)
 
@@ -287,6 +305,7 @@ class DossierExporter:
         used_sources = {item['source_id'] for item in items}
         originals = {identity: path for identity, path in sources.items() if identity in used_sources and path}
         for index, (identity, path) in enumerate(originals.items(), 1):
+            self._check_cancelled()
             stem = 'source_video' if len(originals) == 1 else f'source_video_{index}'
             member = stem + path.suffix
             archive.write(path, arcname=member)
@@ -523,6 +542,7 @@ class DossierExporter:
 
         archived = {}
         for index, (identity, source) in enumerate(sources.items(), 1):
+            self._check_cancelled()
             stem = 'source_video' if len(sources) == 1 else f'source_video_{index}'
             archived[identity] = stem + source.suffix
             shutil.copyfile(source, Path(staging_dir) / archived[identity])
@@ -672,7 +692,7 @@ class DossierExporter:
 
         if logo_path:
             try:
-                pdf.image(logo_path, x=10, y=10, w=38)
+                pdf.image(logo_path, x=10, y=10, h=12)
                 pdf.set_y(24)
             except Exception as le:
                 print(f"[!] Logo insertion warning: {le}")

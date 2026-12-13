@@ -7,6 +7,7 @@ Dossier Auto-Cropping & Strict Dataset Exporter (ZIP/RAR + PDF/TXT)
 """
 
 import os
+from threading import Event
 import json
 import mimetypes
 import shutil
@@ -18,8 +19,8 @@ from .contracts import MAX_VIDEO_BYTES, MigrationInput, RequestError, extraction
 from .paths import BRANDING, DEMO_IMAGES, DEMO_VIDEO, WEB, installation_paths, model_asset
 from .storage import Storage
 from .projects.store import ProjectConflict, ProjectStore
-from .services.media import MAX_IMAGE_BYTES, VideoError, VideoFiles
-from .services.exports import DossierExporter, ExportInputError
+from .services.media import MAX_IMAGE_BYTES, VideoError, VideoFiles, frame_thumbnail
+from .services.exports import DossierExporter, ExportInputError, ExportCancelled
 from .services.inference import InferenceError, InferenceService
 from .services.jobs import ProjectJobs
 from .projects.drafts import ProjectDrafts
@@ -73,9 +74,9 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({'status': 'ok', 'app': 'SigurMark', 'company': 'SigurTech', 'version': '2.0.0'})
             return
 
-        if path == '/api/storage':
+        if path in ('/api/storage', '/api/appearance'):
             if self._allow_local_request():
-                self._send_json(self.storage.settings())
+                self._send_json(self.storage.settings() if path == '/api/storage' else self.storage.appearance())
             else:
                 self._send_json({'message': 'Настройки доступны из окна SigurMark.'}, 403)
             return
@@ -107,7 +108,42 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             return
 
         if path == '/api/video/demo_load':
-            self._run_job(self._handle_video_demo_load)
+            self._run_job(self._handle_video_demo_load, parse_qs(parsed.query).get('scene') == ['terminal'])
+            return
+
+        if path in ('/api/video/progress', '/api/export/progress'):
+            if not self._allow_local_request():
+                self.send_error(403)
+                return
+            progress = (self.server.exporter.progress if path == '/api/export/progress'
+                        else self.server.media.extraction_progress)
+            done, total = progress or (0, 0)
+            self._send_json({'done': done, 'total': total})
+            return
+
+        if path.startswith(('/thumbnails/', '/video-preview/')):
+            if not self._allow_local_request():
+                self.send_error(403)
+                return
+            identity = path.split('/', 2)[2]
+            video = path.startswith('/video-preview/')
+            try:
+                with self.projects.media_lock:
+                    asset = (self.projects.video_source(identity)[1] if video else
+                             self.projects.resolve_frames([identity]).get(identity))
+                    if asset is None:
+                        raise FileNotFoundError
+                    stat = asset.stat()
+                preview = self.server.media.video_preview if video else frame_thumbnail
+                data = preview(asset, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+            except (OSError, ValueError, VideoError):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/jpeg')
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             return
 
         if path.startswith('/frames/'):
@@ -188,8 +224,38 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({'status': 'error', 'message': str(error)}, error.status)
             return
 
+        if path == '/api/appearance':
+            try:
+                self.storage.save_appearance(body)
+                self._send_json({'status': 'saved'})
+            except ValueError as error:
+                self._send_json({'message': str(error)}, 400)
+            except OSError:
+                self._send_json({'message': 'Не удалось сохранить параметры интерфейса.'}, 500)
+            return
+
         if path == '/api/storage':
             self._run_job(self._handle_storage_update, body)
+            return
+
+        if path == '/api/project/recent':
+            try:
+                self._send_json({'projects': self.storage.recent_projects(body)})
+            except (OSError, ValueError):
+                self._send_json({'message': 'Не удалось прочитать список проектов.'}, 500)
+            return
+
+        if path in ('/api/video/cancel', '/api/export/cancel'):
+            active = self.server.extraction if path == '/api/video/cancel' else self.server.exporter.active_job
+            if active and active[0] and active[0] == body.get('job'):
+                active[1].set()
+                self._send_json({'cancelled': True})
+            else:
+                self._send_json({'cancelled': False})
+            return
+
+        if path == '/api/project/open':
+            self._run_job(self._handle_project_open, body)
             return
 
         if path in ('/api/save_annotations', '/api/project/changes'):
@@ -288,6 +354,12 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
         except (ValueError, OSError) as error:
             self._send_json({'message': str(error)}, 400)
 
+    def _handle_project_open(self, body):
+        try:
+            self._send_json(self.storage.select_project_folder(body.get('path')))
+        except (ValueError, OSError) as error:
+            self._send_json({'message': str(error)}, 400)
+
     def _handle_migration(self, path, body):
         migration = self.server.migration
         try:
@@ -319,7 +391,12 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             return
         try:
             with self.server.media.stage_image(self.rfile, content_length, filename, display_path) as (staged, frame):
-                added, revision = self.projects.add_image(staged, frame, self._import_revision())
+                identity = self.headers.get('X-Missing-Frame')
+                if identity:
+                    added, revision = self.projects.reconnect_image(
+                        staged, frame, unquote(identity), self._import_revision())
+                else:
+                    added, revision = self.projects.add_image(staged, frame, self._import_revision())
         except ProjectConflict as error:
             self._send_json({'status': 'error', 'message': str(error)}, 409)
         except VideoError as error:
@@ -329,10 +406,12 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
         else:
             self._send_json({'status': 'ok', 'frame': added, 'revision': revision})
 
-    def _handle_video_demo_load(self):
+    def _handle_video_demo_load(self, terminal=False):
+        demo = DEMO_VIDEO.with_name('cargo-terminal.mp4') if terminal else DEMO_VIDEO
+        name = 'Грузовой терминал.mp4' if terminal else demo.name
         try:
-            with DEMO_VIDEO.open('rb') as source:
-                self._import_video(source, DEMO_VIDEO.stat().st_size, DEMO_VIDEO.name, self._import_revision())
+            with demo.open('rb') as source:
+                self._import_video(source, demo.stat().st_size, name, self._import_revision())
         except OSError:
             self._send_json({'status': 'error', 'message': 'Не удалось прочитать демо-видео.'}, 404)
 
@@ -423,10 +502,19 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
     def _handle_video_extract(self, body):
         try:
             count = extraction_count(body)
-            source_id, source = self.projects.video_source(body.get('source_id'), for_extraction=True)
-            with self.server.media.stage_frames(source, count) as (frames, staged):
+            resume = body.get('resume_after')
+            source_id, source = self.projects.video_source(body.get('source_id'), for_extraction=resume is None)
+            after = self.projects.continuation_index(source_id, resume) if resume is not None else -1
+            stop = Event()
+            self.server.extraction = (body.get('job'), stop)
+            with self.server.media.stage_frames(source, count, stop.is_set, after_index=after) as (frames, staged):
+                self.server.extraction = None
+                if not frames and stop.is_set():
+                    self._send_json({'cancelled': True, 'total_extracted': 0})
+                    return
                 images, active, revision = self.projects.add_extracted_frames(
-                    frames, staged, source_id, source, body if 'revision' in body else None)
+                    frames, staged, source_id, source, body if 'revision' in body else None,
+                    partial=stop.is_set(), resume_after=resume)
         except RequestError as error:
             self._send_json({'status': 'error', 'message': str(error)}, error.status)
         except ProjectConflict as error:
@@ -437,7 +525,10 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({'status': 'error', 'message': 'Не удалось записать извлечённые кадры.'}, 500)
         else:
             self._send_json({'status': 'ok', 'total_extracted': len(frames),
-                             'frames': images, 'activeFrameId': active, 'revision': revision})
+                             'frames': images, 'activeFrameId': active, 'revision': revision,
+                             'cancelled': stop.is_set(), 'last_frame': frames[-1]['id']})
+        finally:
+            self.server.extraction = None
 
     # --- AI Weapon & Threat Detection Handlers ---
 
@@ -523,7 +614,11 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             return
         try:
             method = self.server.exporter.create_selection if selected else self.server.exporter.create
+            if selected:
+                self.server.exporter.active_job = (body.get('job'), Event())
             archive, result = method(body)
+        except ExportCancelled:
+            self._send_json({'cancelled': True})
         except ProjectConflict as error:
             self._send_json({'status': 'error', 'message': str(error)}, 409)
         except ExportInputError as error:
@@ -532,7 +627,10 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
             self._send_json({'status': 'error', 'message': str(error)}, 500)
         else:
             self.server.downloads[archive.name] = archive
-            self._send_json({**result, 'download_url': f'/downloads/{archive.name}'})
+            self._send_json({**result, 'download_url': f'/downloads/{archive.name}', 'bytes': archive.stat().st_size})
+        finally:
+            self.server.exporter.progress = None
+            self.server.exporter.active_job = None
 
     # --- Helpers ---
 
@@ -592,5 +690,6 @@ def create_server(port, data_dir=None, *, legacy_root=None):
     server.drafts = ProjectDrafts(storage.data_dir, storage.project.project)
     server.migration = LegacyMigration(storage, DEMO_IMAGES)
     server.exporter = DossierExporter(storage, server.projects)
+    server.extraction = None
     server.downloads = {}
     return server

@@ -1,431 +1,250 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SigurMark — Система разметки данных | СигурТех</title>
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/workspace.css">
+  <link rel="stylesheet" href="css/dialogs.css">
+  <link rel="stylesheet" href="css/preferences.css">
+  <link rel="stylesheet" href="css/screens.css">
   <link rel="icon" href="icon.png">
 </head>
 <body>
 
-  <!-- Top Navigation Header -->
-  <header class="app-header">
-    <div class="brand-section">
-      <div class="brand-logo-wrap">
-        <img src="SigurMark.png" alt="SigurMark" class="brand-logo">
-      </div>
-      <div class="brand-text-col">
-        <span class="brand-title">SigurMark</span>
-        <span class="brand-badge">СигурТех</span>
-      </div>
-    </div>
-
-    <div class="header-stats" id="headerStats">
-      <div class="stat-item">
-        <span class="stat-dot" id="statDotStatus"></span>
-        <span>Кадров: <strong id="statTotalImages">0</strong></span>
-      </div>
-      <div class="stat-item">
-        <span>Размечено: <strong id="statLabeledImages">0</strong></span>
-      </div>
-      <div class="stat-item">
-        <span>Объектов: <strong id="statTotalObjects">0</strong></span>
-      </div>
-      <div class="stat-item">
-        <span>Угроз: <strong id="statThreatCount" style="color: var(--accent-red);">0</strong></span>
-      </div>
-    </div>
-
-    <div class="header-actions">
-      <button class="btn btn-primary" type="button" id="btnOpenImport">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <line x1="12" y1="5" x2="12" y2="19"></line>
-          <line x1="5" y1="12" x2="19" y2="12"></line>
-        </svg>
-        <span>Импорт</span>
-      </button>
-
-      <!-- Reset Video / New Project -->
-      <button class="btn btn-danger" id="btnResetProject" title="Удалить видео и сбросить проект (начать заново)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="1 4 1 10 7 10"></polyline>
-          <polyline points="23 20 23 14 17 14"></polyline>
-          <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"></path>
-        </svg>
-        <span>🔄 Сброс</span>
-      </button>
-
-      <!-- Interactive User Guide -->
-      <button class="btn btn-guide" id="btnOpenGuide" title="📖 Инструкция по использованию программы">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-          <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-        </svg>
-        <span>📖 Инструкция</span>
-      </button>
-
-      <!-- AI Threat Detection Dropdown -->
-      <div class="dropdown" id="aiDropdown">
-        <button class="btn btn-ai" id="btnAiDetection" title="Получить предложения проверенной локальной модели">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="11" width="18" height="10" rx="2"></rect>
-            <circle cx="12" cy="5" r="2"></circle>
-            <path d="M12 7v4"></path>
-            <line x1="8" y1="16" x2="8" y2="16"></line>
-            <line x1="16" y1="16" x2="16" y2="16"></line>
-          </svg>
-          <span>Авторазметка</span>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="6 9 12 15 18 9"></polyline>
-          </svg>
+  <section class="start-screen" id="dropzoneOverlay" aria-labelledby="welcomeTitle">
+    <header class="start-header">
+      <span class="start-wordmark"><img class="brand-mark" src="/SigurMark.png" width="36" height="35" alt="">SigurMark</span>
+      <nav aria-label="Справка и настройки">
+        <button class="text-button" id="startTasks" type="button" hidden>Фоновые задачи</button>
+        <button class="text-button" type="button" data-open-storage>Папки хранения</button>
+        <button class="text-button" type="button" id="btnSettings" data-settings>Настройки</button>
+        <button class="text-button" type="button" data-guide>Справка</button>
+      </nav>
+    </header>
+    <div class="start-content">
+      <figure class="start-preview">
+        <img src="/demo_dataset/cargo-terminal.jpg" width="1599" height="900" alt="Вид сверху на грузовой терминал">
+        <div class="preview-mark" aria-hidden="true"><span>Транспорт</span></div>
+        <button class="preview-play" id="btnDropzoneDemoVideo" type="button">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 3v18l15-9z"/></svg>
+          Открыть демо
         </button>
-        <div class="dropdown-menu" id="aiDropdownMenu">
-          <div class="dropdown-item" id="btnAiCurrentFrame">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="2">
-              <circle cx="12" cy="12" r="10"></circle>
-              <polyline points="12 6 12 12 14 14"></polyline>
-            </svg>
-            <span>Предложения для текущего кадра</span>
-          </div>
-          <div class="dropdown-divider"></div>
-          <div class="dropdown-item" id="btnAiAllFrames">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2">
-              <polygon points="5 3 19 12 5 21 5 3"></polygon>
-            </svg>
-            <span>Предложения для всех кадров</span>
-          </div>
-        </div>
+      </figure>
+      <h1 id="welcomeTitle">Разметка кадров</h1>
+      <p class="start-intro">Откройте проект или добавьте видео, изображения и папки.</p>
+      <div class="start-actions">
+        <button class="btn btn-primary" id="btnDropzoneVideo" type="button">Добавить материалы</button>
+        <button class="btn btn-secondary" id="btnOpenProject" type="button">Открыть проект</button>
       </div>
+      <p class="start-drop-hint">Можно перетащить файлы сюда</p>
+      <article class="recent-project" id="recentProject" hidden>
+        <img id="recentThumbnail" alt="" width="56" height="46" hidden>
+        <div><h2 id="recentTitle"></h2><p id="recentMeta"></p></div>
+        <button class="btn btn-secondary" id="btnContinueProject" type="button">Продолжить</button>
+      </article>
+      <div class="start-recovery" id="startRecovery" hidden></div>
+      <button class="text-button start-transfer" id="openLegacyImport" type="button">Перенести старый проект</button>
+    </div>
+  </section>
 
-      <!-- Frame Cleaning Actions -->
-      <button class="btn" id="btnPurgeEmptyFrames" title="Посмотреть кадры без фигур и заметок перед исключением">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <polyline points="3 6 5 6 21 6"></polyline>
-          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-        </svg>
-        <span>🧹 Очистить пустые</span>
+  <header class="app-header" id="editorHeader" hidden>
+    <div class="project-heading"><img class="brand-mark" src="/SigurMark.png" width="36" height="35" alt=""><h1 id="editorTitle">Рабочий проект</h1></div>
+    <div class="header-actions">
+      <button class="btn btn-icon text-button" id="btnUndo" aria-label="Отменить действие" title="Отменить действие">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M3 7v6h6M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
       </button>
-
-      <button class="btn btn-icon" id="btnDeleteCurrentFrame" aria-label="Исключить текущий кадр" title="Исключить текущий кадр (Shift+Delete)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2">
-          <polyline points="3 6 5 6 21 6"></polyline>
-          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-        </svg>
+      <button class="btn btn-icon text-button" id="btnRedo" aria-label="Повторить действие" title="Повторить действие">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M21 7v6h-6M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"/></svg>
       </button>
-
-      <button class="btn" id="btnCopyPrevFrame" title="Скопировать разметку с предыдущего кадра (Ctrl+Shift+V / Ctrl+Shift+М)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-        </svg>
-        <span>Копия кадра</span>
-      </button>
-
-      <button class="btn" id="btnUndo" title="Отменить последнее действие (Ctrl+Z / Ctrl+Я)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M3 7v6h6"></path>
-          <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path>
-        </svg>
-        <span>Отмена</span>
-      </button>
-      <button class="btn btn-icon" id="btnRedo" aria-label="Повторить действие" title="Повторить действие (Ctrl+Shift+Z или ⌘⇧Z)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 7v6h-6"></path>
-          <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"></path>
-        </svg>
-      </button>
-
-      <button class="btn btn-success" id="btnTopExport" title="Экспорт датасета (ZIP / RAR + PDF / TXT)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-          <polyline points="7 10 12 15 17 10"></polyline>
-          <line x1="12" y1="15" x2="12" y2="3"></line>
-        </svg>
-        <span>Экспорт</span>
-      </button>
-
-            <!-- Theme Switcher (Light / Dark) -->
-      <button class="btn btn-theme" id="btnThemeToggle" title="Переключить тему (Светлая / Тёмная)">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="5"></circle>
-          <line x1="12" y1="1" x2="12" y2="3"></line>
-          <line x1="12" y1="21" x2="12" y2="23"></line>
-          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-          <line x1="1" y1="12" x2="3" y2="12"></line>
-          <line x1="21" y1="12" x2="23" y2="12"></line>
-          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-        </svg>
-        <span>Светлая</span>
-      </button>
-      <button class="btn btn-icon" id="btnHelpModal" title="Настройка горячих клавиш и справка (H / Р или ?)">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="12" cy="12" r="10"></circle>
-          <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-          <line x1="12" y1="17" x2="12.01" y2="17"></line>
-        </svg>
-      </button>
+      <div class="toolbar-separator" aria-hidden="true"></div>
+      <button class="btn btn-secondary" id="btnOpenImport" type="button">Импорт</button>
+      <button class="btn btn-primary" id="btnTopExport" type="button">Экспорт</button>
+      <details class="project-actions" id="projectActions">
+        <summary class="text-button" aria-label="Другие действия" title="Другие действия">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="20" cy="12" r="2"/></svg>
+        </summary>
+        <div class="project-menu">
+          <strong>Проект</strong>
+          <button type="button" id="btnGoHome">Закрыть проект</button>
+          <button type="button" id="btnSaveProject">Сохранить проект</button>
+          <button type="button" id="resumeVideoExtraction" hidden>Извлечь кадры из видео</button>
+          <button id="btnTasks" type="button">Фоновые задачи</button>
+          <hr><strong>Разметка</strong>
+          <button type="button" id="btnAiCurrentFrame">Авторазметка текущего кадра</button>
+          <button type="button" id="btnAiAllFrames">Выбрать кадры для авторазметки…</button>
+          <button type="button" id="btnCopyPrevFrame">Копировать разметку предыдущего кадра</button>
+          <button type="button" id="btnDeleteCurrentFrame">Исключить текущий кадр</button>
+          <button type="button" id="btnPurgeEmptyFrames">Очистить пустые кадры</button>
+          <hr>
+          <button type="button" data-open-storage>Папки хранения…</button>
+          <button type="button" id="openKeys">Горячие клавиши…</button>
+          <button type="button" data-settings>Настройки… <kbd id="settingsKey"></kbd></button>
+          <button type="button" id="btnOpenGuide" data-guide>Справка</button>
+          <button type="button" id="btnAbout">О SigurMark</button>
+          <hr>
+          <button type="button" id="btnResetProject" class="danger-text">Сбросить проект…</button>
+        </div>
+      </details>
     </div>
   </header>
 
-  <!-- Main Application Body -->
-  <main class="app-body">
-    
-    <!-- Left Sidebar: Tools & Classes -->
-    <aside class="sidebar-left">
-      <!-- Tools Palette -->
-      <div class="sidebar-section">
-        <div class="sidebar-title">Инструменты</div>
+  <div id="railTip" role="tooltip" hidden></div>
+  <main class="app-body" id="editorWorkspace" hidden>
+    <aside class="sidebar-left" aria-label="Инструменты и классы">
+      <section class="sidebar-section">
+        <h2 class="sidebar-title">Инструменты</h2>
         <div class="tools-palette">
-          <button class="tool-btn active" data-tool="bbox" title="Прямоугольник (W / Ц)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-            </svg>
-            <span>Box</span>
-            <span class="tool-key" id="toolBadgeBbox">W / Ц</span>
+          <button class="tool-btn active" data-tool="select" type="button" title="Выбор (V / М)" aria-pressed="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 3l7 18 3-7 7-3L3 3z"/></svg>
+            <span>Выбор</span><kbd class="tool-key" id="toolBadgeSelect">V</kbd>
           </button>
-
-          <button class="tool-btn" data-tool="polygon" title="Полигон (P / З)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="12 2 2 8.5 6 19 18 19 22 8.5 12 2"></polygon>
-            </svg>
-            <span>Полигон</span>
-            <span class="tool-key" id="toolBadgePolygon">P / З</span>
+          <button class="tool-btn" data-tool="bbox" type="button" title="Прямоугольник (W / Ц)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+            <span>Прямоугольник</span><kbd class="tool-key" id="toolBadgeBbox">W</kbd>
           </button>
-
-          <button class="tool-btn" data-tool="select" title="Режим выбора и редактирования (V / М / Esc)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M3 3l7 18 3-7 7-3L3 3z"></path>
-            </svg>
-            <span>Выбор</span>
-            <span class="tool-key" id="toolBadgeSelect">V / М</span>
-          </button>
-
-          <button class="tool-btn" id="btnFitScreen" title="Вписать в экран (F / А)">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="15 3 21 3 21 9"></polyline>
-              <polyline points="9 21 3 21 3 15"></polyline>
-              <line x1="21" y1="3" x2="14" y2="10"></line>
-              <line x1="3" y1="21" x2="10" y2="14"></line>
-            </svg>
-            <span>Масштаб</span>
-            <span class="tool-key" id="toolBadgeFit">F / А</span>
+          <button class="tool-btn" data-tool="polygon" type="button" title="Полигон (P / З)" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m12 3 9 7-4 10H7L3 10z"/></svg>
+            <span>Полигон</span><kbd class="tool-key" id="toolBadgePolygon">P</kbd>
           </button>
         </div>
-      </div>
-
-      <!-- Classes Management -->
-      <div class="sidebar-section classes-list-container">
-        <div class="sidebar-title">
-          <span>Классы и Угрозы</span>
-          <span style="font-size: 10px; color: var(--text-dim);">Клавиши 1-9</span>
+      </section>
+      <section class="sidebar-section classes-list-container">
+        <div class="classes-heading">
+          <h2 class="sidebar-title">Классы</h2>
+          <button class="text-button class-add-toggle" type="button" id="toggleClassCreator" aria-controls="classCreator" aria-expanded="false" aria-label="Добавить класс" title="Добавить класс">+</button>
         </div>
-        <div class="classes-list" id="classList">
-          <!-- Populated dynamically -->
-        </div>
-
-        <!-- Add Class Form -->
-        <div class="class-creator-box">
-          <input type="text" id="inputClassName" placeholder="Новый класс..." maxlength="28">
-          <input type="color" id="inputClassColor" value="#ef4444" title="Выбрать цвет">
-          <button class="btn btn-primary btn-sm" id="btnAddClass" title="Добавить">+</button>
-        </div>
-      </div>
-      <div class="sidebar-section storage-section">
-        <div class="project-save">
-          <p id="projectSaveStatus" class="storage-path" role="status">Открытие проекта…</p>
-          <button type="button" class="btn btn-sm" id="retryProjectSave" hidden>Повторить сохранение</button>
-          <button type="button" class="btn btn-sm" id="downloadProjectDraft" hidden>Скачать конфликтующий черновик</button>
-          <div class="video-source-controls" id="videoSourceControls" hidden>
-            <label for="videoSourceSelect">Источник видео</label>
-            <select id="videoSourceSelect"></select>
-            <button type="button" class="btn btn-sm" id="resumeVideoExtraction">Извлечь кадры</button>
+        <div class="classes-list" id="classList"></div>
+        <div class="class-creator-box" id="classCreator" hidden>
+          <input type="text" id="inputClassName" placeholder="Название класса" aria-label="Название класса" maxlength="28">
+          <div class="class-swatches" aria-label="Быстрый выбор цвета">
+            <button type="button" data-color="#185b4a" aria-label="Зелёный"></button>
+            <button type="button" data-color="#6198c6" aria-label="Голубой"></button>
+            <button type="button" data-color="#ca8b48" aria-label="Охра"></button>
+            <button type="button" data-color="#a378b2" aria-label="Сиреневый"></button>
+            <button type="button" data-color="#ca6460" aria-label="Красный"></button>
           </div>
+          <input type="color" title="Другой цвет" id="inputClassColor" value="#185b4a" aria-label="Цвет класса">
+          <button class="btn btn-primary btn-sm" type="button" id="btnAddClass" aria-label="Сохранить класс">Добавить</button>
         </div>
-        <button class="btn" type="button" data-open-storage>Папки хранения</button>
-        <button class="btn" type="button" id="openLegacyImport">Перенести старый проект</button>
-      </div>
+      </section>
     </aside>
 
-    <!-- Center Canvas Workspace & Video Timeline -->
-    <div class="canvas-wrapper">
+    <section class="canvas-wrapper" aria-label="Холст и лента кадров">
+      <div class="splitter split-left" role="separator" aria-orientation="vertical" aria-label="Ширина инструментов" tabindex="0" data-panel="left"></div>
+      <div class="splitter split-right" role="separator" aria-orientation="vertical" aria-label="Ширина инспектора" tabindex="0" data-panel="right"></div>
+      <div class="viewer-toolbar">
+        <div class="viewer-source">
+          <details id="videoSourceSelect">
+            <summary title="Выбрать источник для извлечения кадров"><span>Источник</span><strong id="sourceName"></strong></summary>
+            <div class="source-list">
+              <div id="sourceOptions"></div>
+              <button type="button" id="sourceImport">Добавить материалы…</button>
+            </div>
+          </details>
+        </div>
+        <div class="zoom-controls" aria-label="Масштаб кадра">
+          <button class="hud-btn" id="btnZoomOut" type="button" aria-label="Уменьшить масштаб" title="Уменьшить">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 4 4M7 10h6"/></svg>
+          </button>
+          <button class="hud-btn" id="btnResetZoom" type="button" title="Масштаб 1:1 (0)" aria-label="Вернуть масштаб 100%"><span id="zoomIndicator">100%</span></button>
+          <button class="hud-btn" id="btnZoomIn" type="button" aria-label="Увеличить масштаб" title="Увеличить">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 4 4M7 10h6m-3-3v6"/></svg>
+          </button>
+          <button class="hud-btn fit-control" id="btnFitScreen" type="button" aria-label="Вписать кадр" title="Вписать кадр (F / А)">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 8V4h4m12 0h4v4M2 16v4h4m12 0h4v-4"/><rect x="6" y="8" width="12" height="8" rx="1"/></svg>
+          </button>
+          <button class="hud-btn" id="btnCanvasFullscreen" type="button" aria-pressed="false" aria-label="Развернуть холст на весь экран" title="Развернуть холст на весь экран">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7"/><path d="M20 10h-6V4m0 6 7-7M4 14h6v6m0-6-7 7"/></svg>
+          </button>
+        </div>
+      </div>
       <div class="canvas-container">
-        <canvas id="annotationCanvas"></canvas>
+        <canvas id="annotationCanvas" aria-label="Холст разметки"></canvas>
         <div id="frameLoading" class="frame-loading" role="status" hidden>Загрузка кадра…</div>
-
-        <!-- Top-left Canvas HUD -->
-        <div class="canvas-hud">
-          <div class="canvas-hud-row">
-            <span>Разрешение: <strong id="hudDimensions">—</strong></span>
-            <span>Зум: <strong id="hudZoom">100%</strong></span>
+        <div class="canvas-empty" id="canvasEmpty" hidden>
+          <strong id="canvasEmptyTitle"></strong><p id="canvasEmptyHint"></p>
+          <div id="missingActions" hidden>
+            <input id="reconnectImage" type="file" accept=".jpeg,.jpg,.png,.bmp,.webp" hidden>
+            <button type="button" class="btn btn-primary" id="findImage">Найти файл</button>
+            <button type="button" class="btn btn-secondary" id="skipImage">Пропустить</button>
           </div>
-          <div class="canvas-hud-row">
-            <span>Курсор (X, Y): <strong id="hudCoords">0, 0</strong></span>
-            <span>Таймкод: <strong id="hudTimecode">00:00.000</strong></span>
-          </div>
-        </div>
-
-        <!-- Floating Controls on Bottom of Canvas -->
-        <div class="canvas-floating-controls">
-          <button class="hud-btn" id="btnPrevImage" title="Предыдущий кадр (A / Ф или Стрелка Влево)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="15 18 9 12 15 6"></polyline>
-            </svg>
-          </button>
-
-          <span style="font-size: 11px; font-weight: 600; padding: 0 4px; color: var(--text-muted);" id="statusImageName">—</span>
-
-          <button class="hud-btn" id="btnNextImage" title="Следующий кадр (D / В или Стрелка Вправо)">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="9 18 15 12 9 6"></polyline>
-            </svg>
-          </button>
-
-          <div class="hud-divider"></div>
-
-          <button class="hud-btn" id="btnZoomOut" title="Отдалить (-)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              <line x1="8" y1="11" x2="14" y2="11"></line>
-            </svg>
-          </button>
-
-          <span class="zoom-indicator" id="zoomIndicator">100%</span>
-
-          <button class="hud-btn" id="btnZoomIn" title="Приблизить (+)">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              <line x1="11" y1="8" x2="11" y2="14"></line>
-              <line x1="8" y1="11" x2="14" y2="11"></line>
-            </svg>
-          </button>
-
-          <button class="hud-btn" id="btnResetZoom" title="Масштаб 1:1 (0)">
-            <span style="font-size: 10px; font-weight: 700;">1:1</span>
-          </button>
-
-          <div class="hud-divider"></div>
-
-          <label style="display: flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; color: var(--text-muted);" title="Включить прицел-направляющие">
-            <input type="checkbox" id="chkCrosshair" checked style="accent-color: var(--accent-blue); cursor: pointer;">
-            <span>Прицел</span>
-          </label>
-        </div>
-
-                <!-- Welcome Screen & Dropzone Placeholder -->
-        <div class="dropzone-overlay" id="dropzoneOverlay">
-          <div class="welcome-screen-card">
-            <div class="welcome-logo-box">
-              <img src="SigurMark.png" alt="SigurMark" class="welcome-logo-img">
-            </div>
-            <h2 class="welcome-title">SigurMark</h2>
-            <p class="welcome-subtitle">Система интеллектуальной разметки и маркировки данных</p>
-            <p class="welcome-company-tag">Разработано компанией «СигурТех» (SigurTech)</p>
-            
-            <button class="btn btn-primary welcome-main-btn" id="btnDropzoneVideo">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-              </svg>
-              <span>Добавить видео, изображения или папку</span>
-            </button>
-
-            <div class="welcome-secondary-actions">
-              <button class="btn btn-secondary btn-sm" id="btnDropzoneDemoVideo">🎬 Демо-видео</button>
-            </div>
-
-            <div class="welcome-hints-strip">
-              <span class="hint-pill"><kbd>W</kbd> Прямоугольник</span>
-              <span class="hint-pill"><kbd>P</kbd> Полигон</span>
-              <span class="hint-pill"><kbd>← / →</kbd> Кадры</span>
-              <span class="hint-pill"><kbd>Ctrl+Shift+V</kbd> Копия</span>
-              <span class="hint-pill"><kbd>Shift+Del</kbd> Исключить кадр</span>
-            </div>
-          </div>
+          <button class="btn btn-secondary" type="button" id="btnEmptyCanvas">Добавить материалы</button>
         </div>
       </div>
+      <div class="viewer-details">
+        <span id="hudDimensions">—</span>
+      </div>
 
-      <!-- Video Timeline & Navigation Slider -->
       <div class="video-timeline-bar" id="videoTimelineBar">
-        <button class="timeline-play-btn" id="btnTimelinePlay" title="Воспроизведение / Пауза (Пробел при неактивном холсте)">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" id="playIcon">
-            <polygon points="5 3 19 12 5 21 5 3"></polygon>
-          </svg>
-        </button>
-
-        <div class="timeline-slider-wrapper">
-          <input type="range" class="timeline-slider" id="timelineSlider" min="0" max="0" value="0">
-          <div class="timeline-info">
-            <span id="timelineCurrentInfo">⏱ 00:00.000 (Кадр 0 из 0)</span>
-            <span id="timelineThreatAlert" style="font-weight: 700;"></span>
+        <div class="splitter split-bottom" role="separator" aria-orientation="horizontal" aria-label="Высота ленты" tabindex="0" data-panel="bottom"></div>
+        <div class="timeline-heading">
+          <time id="timelineTimecode">00:00.000</time>
+          <div class="timeline-transport" aria-label="Переключение кадров">
+            <button class="text-button" id="btnPrevImage" type="button" aria-label="Предыдущий кадр" title="Предыдущий кадр (←)"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg></button>
+            <button class="timeline-play-btn" id="btnTimelinePlay" type="button" aria-label="Воспроизвести" title="Воспроизвести (Пробел)"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 3l15 9-15 9z"/></svg></button>
+            <button class="text-button" id="btnNextImage" type="button" aria-label="Следующий кадр" title="Следующий кадр (→)"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="m10 6 6 6-6 6"/></svg></button>
           </div>
+          <span id="timelineCurrentInfo">0 кадров</span>
         </div>
+        <div class="timeline-thumbnails" id="timelineThumbnails" aria-label="Ближайшие кадры"></div>
+        <input type="range" class="timeline-slider" id="timelineSlider" min="0" max="0" value="0" aria-label="Положение в ленте кадров">
       </div>
-    </div>
+    </section>
 
     <!-- Right Sidebar: Tabs for Dossier, Files, Objects & Export -->
     <aside class="sidebar-right">
-      <div class="right-tabs">
-        <div class="right-tab active" data-pane="paneDossier">Досье</div>
-        <div class="right-tab" data-pane="paneFiles">Кадры</div>
-        <div class="right-tab" data-pane="paneObjects">Объекты (<span id="objectsCountBadge">0</span>)</div>
-        <div class="right-tab" data-pane="paneExport">Экспорт</div>
+      <div class="right-tabs" role="tablist" aria-label="Панели редактора">
+        <button class="right-tab active" id="tabDossier" data-pane="paneDossier" role="tab" aria-selected="true" aria-controls="paneDossier" type="button">Досье</button>
+        <button class="right-tab" id="tabFiles" data-pane="paneFiles" role="tab" aria-selected="false" aria-controls="paneFiles" tabindex="-1" type="button">Кадры</button>
+        <button class="right-tab" id="tabObjects" data-pane="paneObjects" role="tab" aria-selected="false" aria-controls="paneObjects" tabindex="-1" type="button">Объекты</button>
+        <button class="right-tab" id="tabExport" data-pane="paneExport" role="tab" aria-selected="false" aria-controls="paneExport" tabindex="-1" type="button">Экспорт</button>
       </div>
 
-      <!-- Tab 1: Dossier & Auto-Crops -->
-      <div class="tab-pane active" id="paneDossier">
+      <div class="tab-pane active" id="paneDossier" role="tabpanel" aria-labelledby="tabDossier">
         <div class="dossier-container">
-          <div class="dossier-card">
-            <div class="dossier-summary-text" id="dossierSummaryText">Выберите кадр или добавьте материалы.</div>
-            <div class="dossier-card-title">
-              <span>Авторазметка</span>
-              <button type="button" class="btn btn-sm" id="btnAiCurrentFrameDossier" disabled>Запустить</button>
+          <header class="dossier-heading">
+            <h2 id="dossierFrame">Досье</h2>
+            <div class="dossier-meta">
+              <p id="dossierSummaryText">Кадр ещё не выбран</p>
+              <span id="frameReviewBadge" class="review-badge" hidden></span>
             </div>
+          </header>
+          <section class="dossier-card">
+            <label class="dossier-card-title" for="dossierNotesInput">Заметка</label>
+            <textarea class="dossier-notes-input" id="dossierNotesInput" placeholder="Добавить заметку…"></textarea>
+          </section>
+          <section class="dossier-card">
+            <div class="dossier-card-title"><span>Предложения</span><span class="dossier-count" id="proposalCount"></span></div>
             <p id="automationStatus" role="status">Выберите кадр</p>
             <p id="automationModel" class="storage-path"></p>
             <div id="automationProposals" class="review-list"></div>
             <div class="review-actions">
-              <button type="button" class="btn btn-sm" id="acceptProposals" disabled>Принять выбранные</button>
-              <button type="button" class="btn btn-sm" id="rejectProposals" disabled>Отклонить</button>
-              <button type="button" class="btn btn-sm" id="markReviewed" disabled>Отметить проверенным</button>
+              <button type="button" class="btn btn-primary btn-sm" id="acceptProposals" disabled hidden>Принять</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="rejectProposals" disabled hidden>Отклонить</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnAiCurrentFrameDossier" disabled>Запустить авторазметку</button>
             </div>
-          </div>
-
-          <!-- Operator Notes Card -->
-          <div class="dossier-card">
-            <div class="dossier-card-title">
-              <span>Заметки оператора</span>
-            </div>
-            <textarea class="dossier-notes-input" id="dossierNotesInput" placeholder="Введите комментарий или детали обстановки для включения в итоговый отчет..."></textarea>
-          </div>
-
-          <!-- Auto-Crops Gallery Card -->
-          <div class="dossier-card" style="flex: 1;">
-            <div class="dossier-card-title">
-              <span>Вырезки объектов (Кропы)</span>
-              <span id="cropsCountBadge" style="font-size: 10px; color: var(--text-dim);">0 шт.</span>
-            </div>
-            <div class="crops-grid" id="dossierCropsGrid">
-              <div style="padding: 16px; text-align: center; color: var(--text-dim); font-size: 11px;">
-                Разметьте человека или оружие для создания автоматических кропов
-              </div>
-            </div>
-          </div>
+            <button type="button" class="text-button review-complete" id="markReviewed" disabled>Отметить проверенным</button>
+          </section>
+          <section class="dossier-card">
+            <div class="dossier-card-title"><span>Вырезки</span><span class="dossier-count" id="cropsCountBadge"></span></div>
+            <div class="crops-grid" id="dossierCropsGrid"></div>
+          </section>
         </div>
       </div>
 
       <!-- Tab 2: Files List -->
-      <div class="tab-pane" id="paneFiles">
+      <div class="tab-pane" id="paneFiles" role="tabpanel" aria-labelledby="tabFiles">
         <div class="files-filter-bar">
+          <strong class="pane-title" id="frameCount"></strong>
+          <select id="frameSource" aria-label="Источник кадров"></select>
           <div class="filter-pills">
-            <div class="filter-pill active" data-filter="all">Все (0)</div>
-            <div class="filter-pill" data-filter="threat">Угрозы (0)</div>
-            <div class="filter-pill" data-filter="labeled">Размечено (0)</div>
-            <div class="filter-pill" data-filter="unlabeled">Без фигур (0)</div>
+            <button type="button" class="filter-pill active" data-filter="all">Все (0)</button>
+            <button type="button" class="filter-pill" data-filter="review">На проверку</button>
+            <button type="button" class="filter-pill" data-filter="threat">Угрозы (0)</button>
+            <button type="button" class="filter-pill" data-filter="labeled">Размечено (0)</button>
+            <button type="button" class="filter-pill" data-filter="unlabeled">Без фигур (0)</button>
             <button type="button" class="filter-pill" data-filter="excluded">Исключено (0)</button>
           </div>
           <input type="text" class="search-input" id="searchFileInput" placeholder="Поиск по кадрам...">
@@ -433,16 +252,35 @@
         <div class="file-list" id="fileList">
           <!-- Populated dynamically -->
         </div>
+        <button id="clearEmpty" type="button" class="text-button">Очистить пустые</button>
       </div>
 
       <!-- Tab 3: Current Image Objects -->
-      <div class="tab-pane" id="paneObjects">
+      <div class="tab-pane" id="paneObjects" role="tabpanel" aria-labelledby="tabObjects">
+        <div class="object-search">
+          <strong id="objectCount" class="pane-title"></strong>
+          <input type="search" class="search-input" placeholder="Найти по классу" id="objectSearch">
+        </div>
         <div class="objects-list" id="objectsList">
           <!-- Populated dynamically -->
         </div>
+        <section id="geometry" hidden>
+          <h3>Геометрия</h3>
+          <div class="coordinates">
+            <label>X<input type="number" data-axis="xmin" min="0"></label>
+            <label>Y<input type="number" data-axis="ymin" min="0"></label>
+            <label>Ширина<input type="number" data-axis="width" min="1"></label>
+            <label>Высота<input type="number" data-axis="height" min="1"></label>
+          </div>
+          <label>Класс<select id="shapeClass"></select></label>
+          <div class="geometry-actions">
+            <button type="button" id="copyObject" class="btn btn-secondary btn-sm">Копировать</button>
+            <button type="button" id="removeObject" class="text-button">Удалить фигуру</button>
+          </div>
+        </section>
       </div>
 
-      <div class="tab-pane" id="paneExport">
+      <div class="tab-pane" id="paneExport" role="tabpanel" aria-labelledby="tabExport">
         <div class="export-panel">
           <div class="export-card export-controls">
             <label>Режим
@@ -494,215 +332,286 @@
     </aside>
   </main>
 
-  <!-- Bottom Status Bar -->
-  <footer class="app-status-bar">
-    <div class="status-left">
-      <div class="status-indicator">
-        <span class="status-pulse"></span>
-        <span id="statusMode">SigurMark готов к работе</span>
-      </div>
-      <span id="statusCoords">X: 0  Y: 0 px</span>
+  <footer class="app-status-bar" id="editorFooter" hidden>
+    <div class="status-left" id="saveControls">
+      <p id="projectSaveStatus" role="status">Открытие проекта…</p>
+      <button type="button" class="text-button" id="retryProjectSave" hidden>Повторить сохранение</button>
+      <button type="button" class="text-button" id="copyUnsaved" hidden>Сохранить копию правок…</button>
+      <button type="button" class="text-button" id="downloadProjectDraft" hidden>Скачать черновик</button>
+      <span id="statusImageName"></span>
     </div>
-    <div class="status-right">
-      <span>Горячие клавиши: <strong style="color: var(--accent-blue);">RU + EN</strong> | Нажмите <kbd class="kbd-badge" style="padding: 2px 5px;">H / Р</kbd> для настройки</span>
-      <span>Разработано компанией «СигурТех» (SigurTech)</span>
-    </div>
+    <button class="text-button" type="button" id="runningTasks" hidden></button>
+    <button class="text-button" type="button" id="btnHelpModal">Горячие клавиши</button>
   </footer>
 
-  <!-- Video Frame Extraction Modal («На сколько кадров разбить видео?») -->
-  <div class="modal-overlay" id="videoExtractModal">
-    <div class="modal-dialog">
+  <dialog id="about" class="modal-dialog storage-dialog" aria-labelledby="aboutTitle">
+    <div class="modal-header">
+      <div class="brand-heading"><img class="brand-mark" src="/SigurMark.png" width="36" height="35" alt=""><h2 class="modal-title" id="aboutTitle">О SigurMark</h2></div>
+      <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content storage-fields"><p class="intro">Редактор разметки изображений и видеокадров.</p><div class="notice"><b>Версия 2.0</b><p>© СигурТех</p></div></div>
+    <div class="modal-footer"><button data-dismiss class="btn btn-primary">Готово</button></div>
+  </dialog>
+
+  <dialog id="editClass" class="modal-dialog storage-dialog" aria-labelledby="editClassTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="editClassTitle">Новый класс</h2>
+      <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content storage-fields"><p class="intro" id="classHint"></p>
+        <label for="className">Имя класса</label><input id="className" maxlength="100" placeholder="Например, Поддон" required>
+        <label for="classColor">Цвет</label><div id="swatches"><input id="classColor" type="color"></div>
+        <p class="storage-error" role="alert" id="classError"></p></div>
+    <div class="modal-footer"><button data-dismiss class="btn btn-secondary">Отмена</button><button id="commitClass" class="btn btn-primary">Добавить класс</button></div>
+  </dialog>
+
+  <dialog id="draftChoice" class="modal-dialog storage-dialog" aria-labelledby="draftChoiceTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="draftChoiceTitle">Найдены несохранённые правки</h2>
+      <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content storage-fields"><p class="intro">Выберите версию проекта. Черновик можно сохранить отдельно.</p><div id="draftDetails" class="notice"></div>
+        <button class="text-button" id="saveDraftFile">Сохранить черновик отдельным файлом</button></div>
+    <div class="modal-footer"><button data-dismiss class="btn btn-secondary">Открыть сохранённую версию</button><button id="restoreChanges" class="btn btn-primary">Восстановить правки</button></div>
+  </dialog>
+
+  <dialog id="taskCenter" class="modal-dialog storage-dialog" aria-labelledby="taskCenterTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="taskCenterTitle">Фоновые задачи</h2>
+      <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content storage-fields"><p class="intro">Операции за время работы приложения</p><div id="taskRows"></div></div>
+    <div class="modal-footer"><button data-dismiss class="btn btn-primary">Закрыть</button></div>
+  </dialog>
+
+  <dialog id="taskDetail" class="modal-dialog storage-dialog" aria-labelledby="taskDetailTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="taskDetailTitle">Фоновые задачи</h2>
+      <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content storage-fields"><p id="taskSummary" class="intro"></p><progress id="taskBar"></progress><div class="notice" id="taskMessage"></div><p class="storage-error" id="taskError" role="alert"></p></div>
+    <div class="modal-footer"></div>
+  </dialog>
+
+  <dialog id="scope" class="modal-dialog storage-dialog" aria-labelledby="scopeTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="scopeTitle">Запустить авторазметку</h2>
+      <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <div class="modal-content storage-fields"><p class="intro">Предложения появятся отдельно от уже подтверждённых фигур.</p>
+        <label>Область обработки<select id="scopeMode"><option value="current">Текущий кадр</option><option value="selected">Выбранные кадры</option><option value="all">Все кадры</option></select></label>
+        <div id="scopeList" hidden></div><label class="scope-check"><input id="skipReviewed" type="checkbox" checked>Пропустить кадры, проверенные человеком</label>
+        <p id="scopeInfo" class="notice"></p></div>
+    <div class="modal-footer"><button data-dismiss class="btn btn-secondary">Отмена</button><button class="btn btn-primary" id="scopeRun">Запустить</button></div>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog project-picker" id="projectPicker" aria-labelledby="projectPickerTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="projectPickerTitle">Проекты</h2>
+      <form method="dialog"><button class="modal-close" aria-label="Закрыть" type="submit">×</button></form>
+    </div>
+    <div class="modal-content storage-fields">
+      <p class="intro">Продолжите работу или откройте проект с диска.</p>
+      <div class="recent-tools">
+        <input type="search" id="findProject" placeholder="Найти проект">
+        <select id="sortProjects" aria-label="Сортировка"><option value="recent">Последние открытые</option><option value="title">По названию</option></select>
+      </div>
+      <div id="recentRows">
+      <button class="project-picker-current" id="btnOpenRecent" type="button" hidden>
+        <img hidden id="pickerPreview" width="70" height="48" alt=""><strong id="pickerTitle"></strong><span id="pickerMeta"></span><span aria-hidden="true">›</span>
+      </button>
+      </div>
+      <div class="notice" id="emptyProjects" hidden></div>
+      <button id="emptyProjectsAction" type="button" class="text-button" hidden></button>
+      <label for="projectFolderPath">Папка сохранённого проекта</label>
+      <div class="storage-field">
+        <input id="projectFolderPath" type="text" placeholder="Введите полный путь" autocomplete="off">
+        <button class="btn btn-secondary" type="button" id="browseProjectFolder" hidden>Открыть с диска…</button>
+      </div>
+      <p class="storage-path" id="projectPickerStatus" role="status"></p>
+    </div>
+    <div class="modal-footer storage-footer">
+      <form method="dialog"><button type="submit" class="btn btn-secondary">Закрыть</button></form>
+      <button class="text-button" id="pickerMigrate" type="button">Перенести старый проект</button>
+      <button class="btn btn-primary" id="btnSelectProjectFolder" type="button">Выбрать папку</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="videoExtractModal" aria-labelledby="videoTitle">
+    <form id="extractForm">
       <div class="modal-header">
-        <div class="modal-title">
-          <span>🎬 На сколько кадров разбить видео?</span>
-        </div>
-        <button class="modal-close" id="btnCloseVideoModal">&times;</button>
+        <h2 class="modal-title" id="videoTitle">Извлечь кадры</h2>
+        <button type="button" class="modal-close" data-dismiss aria-label="Закрыть">×</button>
       </div>
       <div class="modal-content">
-        <div style="background: var(--bg-card); padding: 12px; border-radius: 8px; border: 1px solid var(--border-color); font-size: 12px; line-height: 1.6;" id="videoMetaBox">
-          Определение параметров видео...
+        <p class="intro">Укажите, сколько кадров сохранить из этого видео.</p>
+        <div class="video-summary">
+          <img id="videoPreview" alt="">
+          <div><h3 id="videoName"></h3><p id="videoMeta"></p><p id="videoInfo"></p>
+          <p>Кадры будут выбраны равномерно по видео.</p></div>
         </div>
-
-        <p style="font-size: 12px; color: var(--text-muted); margin-top: 14px;">
-          Выберите шаг выборки кадров или извлеките всю последовательность видеоряда целиком:
-        </p>
-
-        <!-- Presets -->
-        <div class="video-preset-grid">
-          <button class="preset-btn" data-count="50">50 кадров</button>
-          <button class="preset-btn" data-count="100">100 кадров</button>
-          <button class="preset-btn" data-count="200">200 кадров</button>
+        <label for="inputCustomFrameCount">Количество кадров</label>
+        <div class="frame-choices">
+          <div id="presets"></div>
+          <input type="number" id="inputCustomFrameCount" min="1" required>
         </div>
-
-        <div style="display: flex; align-items: center; gap: 8px; margin: 8px 0;">
-          <span style="font-size: 12px; color: var(--text-muted);">Или ввести свое количество:</span>
-          <input type="number" id="inputCustomFrameCount" value="120" min="1" max="10000" style="width: 100px; background: var(--bg-input); border: 1px solid var(--border-color); color: var(--text-main); padding: 6px 10px; border-radius: 6px; font-size: 12px;">
-          <button class="btn btn-sm btn-primary" id="btnExtractCustom">Извлечь</button>
-        </div>
-
-        <!-- Primary All Frames (100%) Button -->
-        <button class="btn-all-frames" id="btnExtractAllFrames">
-          ⚡ На все кадры (100%) — <span id="labelTotalFramesCount">0</span> кадров
-        </button>
-
-        <!-- Progress Bar during extraction -->
-        <div id="videoExtractProgress" style="display: none; margin-top: 16px;">
-          <div style="font-size: 12px; color: var(--accent-blue); font-weight: 600;" id="extractProgressText">Извлечение кадров...</div>
-          <div class="progress-bar-container">
-            <div class="progress-bar-fill" id="extractProgressBarFill"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Interactive User Guide Modal -->
-  <div class="modal-overlay" id="guideModal">
-    <div class="modal-dialog" style="max-width: 780px;">
-      <div class="modal-header">
-        <div class="modal-title">
-          <span>📖 Инструкция по использованию SigurMark</span>
-        </div>
-        <button class="modal-close" id="btnCloseGuideModal">&times;</button>
-      </div>
-      <div class="modal-content" style="max-height: 70vh; overflow-y: auto; padding: 18px 22px;">
-        <div class="guide-intro" style="margin-bottom: 16px; font-size: 13px; color: var(--text-muted); line-height: 1.5;">
-          Добро пожаловать в <strong>SigurMark (Система интеллектуальной разметки и маркировки данных)</strong> от компании <strong>«СигурТех» (SigurTech)</strong>. Ниже приведено пошаговое руководство по полному циклу создания датасета — от раскадровки видео до генерации строгих досье с вырезками (кропами).
-        </div>
-
-        <div class="guide-steps-list">
-
-          <!-- Шаг 1 -->
-          <div class="guide-step-card">
-            <div class="guide-step-num">1</div>
-            <div class="guide-step-body">
-              <div class="guide-step-title">Шаг 1. Загрузка и раскадровка видео</div>
-              <div class="guide-step-text">
-                Откройте <strong>«Импорт»</strong> или перетащите файлы и папки в окно. Для изображений доступны JPEG, PNG, WebP и BMP. Для раскадровки выберите <strong>«Источник видео»</strong> в левой панели и нажмите <strong>«Извлечь кадры»</strong>.
-              </div>
-              <ul class="guide-step-bullets">
-                <li><strong>Пресеты:</strong> <code>50</code>, <code>100</code>, <code>200</code> кадров для быстрой равномерной выборки;</li>
-                <li><strong>Своё число:</strong> укажите точное количество (например, <code>10</code>) для равномерной выборки;</li>
-                <li><strong>«На все кадры (100%)»</strong> — считывает видео целиком и извлекает абсолютно каждый кадр;</li>
-                <li><strong>Кнопка «🔄 Сброс»</strong> в шапке полностью очищает текущее видео и проект, если нужно начать заново.</li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- Шаг 2 -->
-          <div class="guide-step-card">
-            <div class="guide-step-num">2</div>
-            <div class="guide-step-body">
-              <div class="guide-step-title">Шаг 2. Навигация и управление классами</div>
-              <div class="guide-step-text">
-                Переключайтесь между кадрами стрелками <strong>«Влево» / «Вправо»</strong> (или <code>A</code> / <code>D</code>) — автосохранение разметки срабатывает мгновенно при переходе. Внизу экрана расположен интерактивный таймлайн с точным таймкодом и автопроигрывателем <code>▶</code>.
-              </div>
-              <ul class="guide-step-bullets">
-                <li>В левой колонке выберите активный класс горячими клавишами <code>1</code>–<code>9</code> или кликом;</li>
-                <li>Нажмите <strong>«+ Добавить»</strong> для создания новых меток (например, <em>«Человек без оружия»</em>, <em>«Человек с оружием»</em>, <em>«Пистолет»</em>, <em>«Автомат»</em>, <em>«Дробовик»</em>);</li>
-                <li>Каждому классу можно настроить уникальный цвет контура в палитре.</li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- Шаг 3 -->
-          <div class="guide-step-card">
-            <div class="guide-step-num">3</div>
-            <div class="guide-step-body">
-              <div class="guide-step-title">Шаг 3. Ручная и ИИ-разметка объектов</div>
-              <div class="guide-step-text">
-                Разметка объектов выполняется только чистыми цветными рамками (контурами толщиной 2.5–3px) без заливки, благодаря чему сам объект виден на 100%.
-              </div>
-              <ul class="guide-step-bullets">
-                <li><strong>Прямоугольник (Bounding Box):</strong> клавиша <code>W</code> — зажмите левую кнопку мыши и растяните рамку вокруг объекта;</li>
-                <li><strong>Полигон (Polygon):</strong> клавиша <code>P</code> — кликайте по точкам контура сложной формы, замкните на первой точке;</li>
-                <li><strong>Авторазметка</strong> доступна для проверенных категорий модели. Примите или отклоните предложения во вкладке «Досье».</li>
-                <li><strong>Копия с предыдущего кадра:</strong> клавиши <code>Ctrl+Shift+V</code> мгновенно копируют разметку с прошлого кадра на текущий.</li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- Шаг 4 -->
-          <div class="guide-step-card">
-            <div class="guide-step-num">4</div>
-            <div class="guide-step-body">
-              <div class="guide-step-title">Шаг 4. Очистка лишних и пустых кадров</div>
-              <div class="guide-step-text">
-                Формируйте чистый датасет без «мусорных» кадров, на которых ничего не происходит.
-              </div>
-              <ul class="guide-step-bullets">
-                <li><strong>Исключить кадр</strong> можно кнопкой <code>🗑️</code> или сочетанием <code>Shift+Del</code>.</li>
-                <li><strong>Очистить пустые</strong> покажет список кадров без фигур и заметок перед подтверждением.</li>
-                <li><strong>Вернуть кадр</strong> можно во вкладке «Кадры», в списке «Исключено».</li>
-                <li><strong>Отмена и повтор</strong> доступны с панели и по <code>Ctrl+Z</code> и <code>Ctrl+Shift+Z</code> или с <code>⌘</code> на Mac.</li>
-              </ul>
-            </div>
-          </div>
-
-          <!-- Шаг 5 -->
-          <div class="guide-step-card">
-            <div class="guide-step-num">5</div>
-            <div class="guide-step-body">
-              <div class="guide-step-title">Шаг 5. Экспорт и получение отчета</div>
-              <div class="guide-step-text">
-                Нажмите <strong>«Экспорт»</strong> на верхней панели или перейдите на вкладку «Экспорт» справа.
-              </div>
-              <ul class="guide-step-bullets">
-                <li><strong>Отчёт</strong> сохраняет JPG, PDF или TXT, заметки и при необходимости исходное видео.</li>
-                <li><strong>Датасет</strong> сохраняет исходные изображения и отдельные файлы аннотаций YOLO, COCO или Pascal VOC.</li>
-                <li>Выберите кадры и создайте архив. Его путь и предупреждения появятся во вкладке «Экспорт».</li>
-              </ul>
-            </div>
-          </div>
-
-        </div>
-      </div>
-      <div class="modal-footer" style="display: flex; align-items: center; justify-content: space-between;">
-        <label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); cursor: pointer;">
-          <input type="checkbox" id="chkDoNotShowGuideAgain">
-          <span>Не открывать автоматически при запуске</span>
-        </label>
-        <button class="btn btn-primary btn-sm" id="btnGuideGotIt" style="padding: 6px 18px; font-weight: 600;">
-          <span>Понятно, начать работу 🚀</span>
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Hotkeys Cheat Sheet & Custom Rebinding Modal -->
-  <div class="modal-overlay" id="hotkeysModal">
-    <div class="modal-dialog">
-      <div class="modal-header">
-        <div class="modal-title">
-          <span>Настройка горячих клавиш (RU / EN)</span>
-        </div>
-        <button class="modal-close" id="btnCloseModal">&times;</button>
-      </div>
-      <div class="modal-content">
-        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">
-          Все клавиши работают автоматически <strong>как в русской, так и в английской раскладке</strong>. Кликните на любую клавишу в таблице, чтобы назначить свою комбинацию:
-        </p>
-
-        <table class="hotkey-table" id="hotkeyTable">
-          <thead>
-            <tr style="text-align: left; color: var(--text-dim);">
-              <th style="padding-bottom: 8px;">Действие</th>
-              <th style="padding-bottom: 8px; text-align: right;">Клавиша (Клик для смены)</th>
-            </tr>
-          </thead>
-          <tbody id="hotkeyTableBody">
-            <!-- Populated dynamically -->
-          </tbody>
-        </table>
+        <p id="extractSummary" role="status"></p>
+        <p class="storage-error" id="extractError" role="alert"></p>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-danger btn-sm" id="btnResetHotkeys" title="Вернуть заводские настройки">
-          <span>Сбросить к стандартным</span>
-        </button>
-        <button class="btn btn-primary btn-sm" id="btnDoneHotkeys">Готово</button>
+        <button type="button" class="btn" data-dismiss>Отмена</button>
+        <button type="submit" class="btn btn-primary" id="btnExtractCustom">Извлечь кадры</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="openingProject" class="modal-dialog storage-dialog" aria-label="Открываем проект">
+    <h2 class="modal-title">Открываем проект</h2>
+    <strong id="openingName"></strong>
+    <progress aria-label="Загрузка проекта"></progress>
+    <p>Загружаем список кадров и возвращаемся к месту, где вы остановились.</p>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="settingsDialog" aria-labelledby="settingsTitle">
+    <div class="modal-header">
+      <div class="brand-heading"><img class="brand-mark" src="/SigurMark.png" width="36" height="35" alt=""><h2 class="modal-title" id="settingsTitle">Настройки</h2></div>
+      <button class="modal-close" data-dismiss aria-label="Закрыть">×</button>
     </div>
-  </div>
+    <div class="settings-layout">
+      <nav aria-label="Разделы настроек">
+        <div class="settings-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6"/></svg><input type="search" id="settingsSearch" aria-label="Поиск настроек" placeholder="Поиск настроек"></div>
+        <button data-section="general" aria-controls="generalSettings" aria-current="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m4 0h11M3 17h11m4 0h3 M10 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></svg>Основные</button>
+        <button data-section="appearance" aria-controls="appearanceSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 3v18M15 7v10M18 9v6"/></svg>Внешний вид</button>
+        <button data-section="editor" aria-controls="editorSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5M7 8h10v8H7z"/></svg>Холст</button>
+        <button data-section="annotation" aria-controls="annotationSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8v8m14 0V8M8 5h8M8 19h8M3 3h4v4H3zM17 3h4v4h-4zM3 17h4v4H3zM17 17h4v4h-4z"/></svg>Разметка</button>
+        <button data-section="playback" aria-controls="playbackSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v16H3zM9 8l6 4-6 4z"/></svg>Кадры и видео</button>
+        <button data-section="shortcuts" aria-controls="shortcutsSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8H5a3 3 0 1 1 3-3v14a3 3 0 1 1-3-3h14a3 3 0 1 1-3 3V5a3 3 0 1 1 3 3H8"/></svg>Горячие клавиши</button>
+        <button data-section="saving" aria-controls="savingSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3h12l4 4v14H4zM8 3v6h7V3M8 21v-7h8v7"/></svg>Сохранение и память</button>
+        <button data-section="storage" aria-controls="storageSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h7l2 3h9v12H3zM3 11h18"/></svg>Папки хранения</button>
+        <button data-section="export" aria-controls="exportSettings" aria-current="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-5 5 5-5 5 5M4 13v7h16v-7"/></svg>Экспорт</button>
+      </nav>
+      <section id="noSettings" hidden><h3>Ничего не найдено</h3><p>Попробуйте другое слово или очистите поиск.</p></section>
+      <section id="generalSettings">
+        <h3>Основные</h3>
+        <label><span>Язык интерфейса<small>Системное меню обновится при следующем запуске.</small></span><select id="language" data-pref="language"><option value="ru">Русский</option><option value="en">English</option></select></label>
+        <label><span>Продолжать с последнего кадра<small>При запуске открывать редактор, если в проекте есть кадры.</small></span><input type="checkbox" id="resume" data-pref="resume"></label>
+        <label><span>Подтверждать исключение кадра<small>Запрашивать подтверждение для кнопки и горячей клавиши.</small></span><input type="checkbox" id="confirmExclude" data-pref="confirmExclude"></label>
+      </section>
+      <section id="appearanceSettings" hidden>
+        <h3>Внешний вид</h3>
+        <p>Выберите тему для всех окон SigurMark.</p>
+        <div class="theme-choices" role="group" aria-label="Тема оформления">
+          <button data-choice="light"><span aria-hidden="true"></span>Светлая</button>
+          <button data-choice="dark"><span aria-hidden="true"></span>Тёмная</button>
+          <button data-choice="system"><span aria-hidden="true"></span>Как в системе</button>
+        </div>
+        <label><span>Плавные переходы<small>Учитывают уменьшение движения в системе.</small></span><input type="checkbox" id="useMotion" data-pref="motion"></label>
+        <button type="button" id="btnThemeToggle" hidden></button>
+      </section>
+      <section id="editorSettings" hidden>
+        <h3>Холст</h3>
+        <label><span>Фон холста<small>Цвет полей вокруг изображения.</small></span><select id="background" data-pref="background"><option value="forest">Графитовый</option><option value="black">Чёрный</option><option value="gray">Серый</option></select></label>
+        <label><span>Шаг масштабирования<small>Колесо мыши и кнопки над кадром.</small></span><select id="zoomStep" data-pref="zoomStep"><option value="5">5%</option><option value="15">15%</option><option value="25">25%</option></select></label>
+        <label><span>Сохранять масштаб и положение<small>При переходе на кадр того же размера.</small></span><input type="checkbox" id="keepZoom" data-pref="keepZoom"></label>
+        <label><span>Сглаживать при увеличении<small>Отключите для точной работы с пикселями.</small></span><input type="checkbox" id="smooth" data-pref="smooth"></label>
+        <button class="btn btn-secondary" type="button" id="resetPanels">Вернуть размеры панелей</button>
+      </section>
+      <section id="annotationSettings" hidden>
+        <h3>Разметка</h3>
+        <label><span>Подписи фигур<small>Показывать названия классов над контурами.</small></span><input type="checkbox" id="showLabels" data-pref="labels"></label>
+        <label><span>Направляющие<small>Перекрестие курсора при рисовании.</small></span><input type="checkbox" id="chkCrosshair" data-pref="crosshair"></label>
+        <label><span>Толщина контура<small>У выбранной фигуры контур толще.</small></span><select id="stroke" data-pref="stroke"><option value="1">1 px</option><option value="1.5">1.5 px</option><option value="2">2 px</option><option value="3">3 px</option></select></label>
+        <label><span>Непрозрачность заливки<small>Цвет класса внутри готовых фигур.</small></span><select id="fill" data-pref="fill"><option value="0">Без заливки</option><option value="10">10%</option><option value="25">25%</option><option value="40">40%</option></select></label>
+      </section>
+      <section id="playbackSettings" hidden>
+        <h3>Кадры и видео</h3>
+        <label><span>Скорость просмотра<small>Кадров в секунду при воспроизведении ленты.</small></span><select id="fps" data-pref="fps"><option value="1">1</option><option value="2">2</option><option value="5">5</option><option value="10">10</option><option value="15">15</option><option value="24">24</option><option value="30">30</option></select></label>
+        <label><span>Повторять воспроизведение<small>После последнего кадра переходить к первому.</small></span><input type="checkbox" id="loop" data-pref="loop"></label>
+        <label><span>Миниатюры кадров<small>Скрываются автоматически при сжатии ленты.</small></span><input type="checkbox" id="showThumbnails" data-pref="thumbnails"></label>
+      </section>
+      <section id="shortcutsSettings" hidden>
+        <h3>Горячие клавиши</h3>
+        <label><span>Подписи клавиш<small>Настройка меняет только подсказки.</small></span><select id="keyLayout" data-pref="keyLayout"><option value="both">EN + RU</option><option value="en">EN</option><option value="ru">RU</option></select></label>
+        <p>Первые девять классов выбираются цифрами 1–9. В полноэкранном режиме наведите курсор на кнопку слева, чтобы увидеть название и сочетание.</p>
+        <button class="btn btn-secondary" type="button" id="menuShortcuts">Настроить сочетания…</button>
+      </section>
+      <section id="savingSettings" hidden>
+        <h3>Сохранение и память</h3>
+        <label><span>Пауза перед сохранением<small>После последней правки. Черновик записывается сразу.</small></span><select id="saveDelay" data-pref="saveDelay"><option value="250">0,25 с</option><option value="500">0,5 с</option><option value="1000">1 с</option><option value="2000">2 с</option></select></label>
+        <label><span>Глубина отмены<small>Число последних действий в памяти.</small></span><select id="history" data-pref="history"><option value="20">20</option><option value="50">50</option><option value="100">100</option></select></label>
+        <label><span>Загружать соседний кадр заранее<small>Для кадров до 2,1 Мп. Отключите, чтобы экономить память.</small></span><input type="checkbox" id="preload" data-pref="preload"></label>
+      </section>
+      <section id="storageSettings" hidden>
+        <h3>Папки хранения</h3>
+        <p>Текущие папки на этом компьютере</p>
+        <dl><dt>Проекты</dt><dd id="settingsProjects"></dd><dt>Экспорт</dt><dd id="settingsExports"></dd></dl>
+        <button class="btn btn-secondary" type="button" id="menuStorage" data-open-storage>Изменить папки…</button>
+      </section>
+      <section id="exportSettings" hidden>
+        <h3>Экспорт</h3>
+        <p>Начальные параметры экспорта. Перед созданием архива их можно изменить.</p>
+        <label><span>Режим экспорта<small>При открытии приложения.</small></span><select id="output" data-pref="output"><option value="report">Отчёт</option><option value="dataset">Датасет</option></select></label>
+        <label><span>Формат отчёта<small>Документ в архиве отчёта.</small></span><select id="document" data-pref="document"><option value="pdf">PDF</option><option value="txt">TXT</option></select></label>
+        <label><span>Формат разметки<small>Аннотации в архиве датасета.</small></span><select id="dataset" data-pref="dataset"><option value="yolo">YOLO TXT</option><option value="coco">COCO JSON</option><option value="voc">Pascal VOC XML</option></select></label>
+      </section>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" id="resetSection">Сбросить раздел</button>
+      <span role="status" id="settingsStatus"></span>
+      <button class="btn btn-primary" data-dismiss>Готово</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="guideModal" aria-labelledby="guideTitle">
+    <div class="modal-header">
+      <div class="brand-heading"><img class="brand-mark" src="/SigurMark.png" width="36" height="35" alt=""><h2 class="modal-title" id="guideTitle">Справка SigurMark</h2></div>
+      <button class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <p class="intro">Первые шаги, работа с разметкой и быстрый переход к настройкам.</p>
+    <div class="guide-layout">
+      <nav id="guideNav" aria-label="Разделы справки"></nav>
+      <article id="guideContent" aria-live="polite"></article>
+    </div>
+    <div class="modal-footer">
+      <button class="btn" id="guideShortcuts">Горячие клавиши</button>
+      <button class="btn btn-primary" data-dismiss>Готово</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="hotkeysModal" aria-labelledby="hotkeysTitle">
+    <div class="modal-header">
+      <h2 class="modal-title" id="hotkeysTitle">Горячие клавиши</h2>
+      <button class="modal-close" data-dismiss aria-label="Закрыть">×</button>
+    </div>
+    <p class="intro">Команды работают в русской и английской раскладках. Нажмите на сочетание, чтобы изменить его.</p>
+    <div class="shortcut-filters">
+      <input id="shortcutSearch" type="search" placeholder="Найти команду" aria-label="Найти команду">
+      <select id="shortcutGroup" aria-label="Раздел команд">
+        <option value="all">Все команды</option><option value="Инструменты">Инструменты</option><option value="Навигация">Навигация</option>
+        <option value="Редактирование">Редактирование</option><option value="Проект">Проект</option>
+      </select>
+    </div>
+    <p role="status" id="shortcutMessage"></p>
+    <div class="shortcut-scroll"><table><tbody id="hotkeyTableBody"></tbody></table></div>
+    <div class="modal-footer storage-footer">
+      <button class="btn" id="btnResetHotkeys">Восстановить стандартные</button>
+      <button class="btn btn-primary" data-dismiss>Готово</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal-dialog storage-dialog" id="confirmDialog" aria-labelledby="confirmTitle">
+    <form method="dialog">
+      <div class="modal-header">
+        <h2 class="modal-title" id="confirmTitle"></h2>
+        <button class="modal-close" value="cancel" aria-label="Закрыть">×</button>
+      </div>
+      <div class="modal-content"><p id="confirmDescription"></p></div>
+      <div class="modal-footer">
+        <button class="btn" value="cancel">Отмена</button>
+        <button class="btn btn-primary" id="confirmAction" value="confirm"></button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog class="modal-dialog storage-dialog" id="storageDialog" aria-labelledby="storageTitle">
     <form id="storageForm">
@@ -711,14 +620,15 @@
         <button class="modal-close" type="button" id="closeStorage" aria-label="Закрыть">×</button>
       </div>
       <div class="modal-content storage-fields">
-        <label for="storageProjects">Проекты</label>
+        <p class="intro">Выберите, где SigurMark сохраняет проекты и готовые архивы.</p>
+        <label for="storageProjects">Папка проектов</label>
         <div class="storage-field">
           <input type="text" name="projects_dir" id="storageProjects" aria-describedby="activeProjects">
           <button class="btn btn-sm" type="button" data-pick-storage="projects_dir" hidden>Обзор…</button>
         </div>
         <p class="storage-path" id="activeProjects"></p>
 
-        <label for="storageExports">Экспорт</label>
+        <label for="storageExports">Папка экспорта</label>
         <div class="storage-field">
           <input type="text" name="exports_dir" id="storageExports" aria-describedby="activeExports">
           <button class="btn btn-sm" type="button" data-pick-storage="exports_dir" hidden>Обзор…</button>
@@ -729,6 +639,7 @@
       </div>
       <div class="modal-footer storage-footer">
         <button type="button" class="btn" id="resetStorage">По умолчанию</button>
+        <button type="button" class="btn btn-secondary" hidden id="restartStorage">Перезапустить</button>
         <button type="submit" class="btn btn-primary" id="saveStorage">Сохранить</button>
       </div>
     </form>
@@ -740,12 +651,14 @@
       <button class="modal-close" type="button" id="closeMediaImport" aria-label="Закрыть">×</button>
     </div>
     <div class="modal-content media-import-content">
+      <p class="intro">Добавьте видео, изображения или папку с кадрами.</p>
       <div class="media-drop-area" id="mediaDropArea">
-        <p>Перетащите сюда видео, изображения или папки.</p>
+        <p>Перетащите файлы или папку сюда</p>
         <div class="media-import-actions">
           <button type="button" class="btn btn-primary" id="chooseMediaFiles">Выбрать файлы</button>
           <button type="button" class="btn" id="chooseMediaFolder">Выбрать папку</button>
         </div>
+        <small>Видео, JPG, PNG, WebP и BMP</small>
       </div>
       <input type="file" id="mediaFileInput" multiple hidden
              accept="video/*,.mp4,.mov,.avi,.mkv,.webm,.flv,.wmv,.m4v,.mvp,.mpeg,.mpg,.mts,.m2ts,.3gp,image/jpeg,image/png,image/webp,image/bmp,.jpg,.jpeg,.png,.webp,.bmp">
@@ -771,13 +684,14 @@
 
   <dialog class="modal-dialog storage-dialog" id="purgeDialog" aria-labelledby="purgeTitle">
     <form method="dialog">
-      <div class="modal-header"><h2 class="modal-title" id="purgeTitle">Очистка пустых кадров</h2></div>
+      <div class="modal-header"><h2 class="modal-title" id="purgeTitle">Очистить пустые кадры?</h2><button class="modal-close" value="cancel" aria-label="Закрыть">×</button></div>
       <div class="modal-content storage-fields">
         <p id="purgeDescription"></p>
         <ul class="purge-frame-list" id="purgeFrameList"></ul>
+        <p>Исключённые кадры можно вернуть во вкладке «Кадры».</p>
       </div>
       <div class="modal-footer storage-footer">
-        <button class="btn" value="cancel" autofocus>Отмена</button>
+        <button class="btn" value="cancel">Отмена</button>
         <button class="btn btn-primary" value="confirm">Исключить кадры</button>
       </div>
     </form>
@@ -785,7 +699,7 @@
 
   <dialog class="modal-dialog storage-dialog" id="deleteClassDialog" aria-labelledby="deleteClassTitle">
     <form method="dialog">
-      <div class="modal-header"><h2 class="modal-title" id="deleteClassTitle">Удалить класс</h2></div>
+      <div class="modal-header"><h2 class="modal-title" id="deleteClassTitle">Удалить класс</h2><button class="modal-close" formnovalidate value="cancel" aria-label="Закрыть">×</button></div>
       <div class="modal-content storage-fields">
         <p id="deleteClassDescription"></p>
         <label id="classReplacementLabel">Переназначить объекты
@@ -793,7 +707,7 @@
         </label>
       </div>
       <div class="modal-footer storage-footer">
-        <button class="btn" value="cancel" formnovalidate autofocus>Отмена</button>
+        <button class="btn" value="cancel" formnovalidate>Отмена</button>
         <button class="btn btn-primary" value="confirm">Удалить класс</button>
       </div>
     </form>
@@ -806,10 +720,12 @@
         <button class="modal-close" type="button" id="closeLegacyImport" aria-label="Закрыть">×</button>
       </div>
       <div class="modal-content storage-fields">
+        <p class="intro">SigurMark создаст отдельную копию проекта и сохранит исходные файлы.</p>
         <label for="legacyPath">Путь к папке старой программы или JSON</label>
         <div class="storage-field">
           <input type="text" id="legacyPath" placeholder="По умолчанию — папка установки">
-          <button type="button" class="btn btn-sm" data-browse-legacy="legacyPath" hidden>Обзор…</button>
+          <button type="button" class="btn btn-sm" data-browse-legacy="legacyPath" hidden>Папка…</button>
+          <button type="button" class="btn btn-sm" id="chooseLegacyJson" hidden>Файл JSON…</button>
         </div>
         <button type="button" class="btn" id="importBrowserCopy" hidden>Перенести сохранение из этого окна</button>
         <div id="legacyImportResult" class="storage-path" role="status"></div>
@@ -824,7 +740,8 @@
         <p class="storage-error" id="legacyImportError" role="alert"></p>
       </div>
       <div class="modal-footer storage-footer">
-        <button type="button" class="btn" id="activateLegacyImport" hidden>Открыть после перезапуска</button>
+        <button type="button" class="btn" data-dismiss>Отмена</button>
+        <button type="button" class="btn btn-primary" id="activateLegacyImport" hidden>Открыть после перезапуска</button>
         <button type="submit" class="btn btn-primary" id="submitLegacyImport">Создать копию</button>
       </div>
     </form>
