@@ -1,0 +1,53 @@
+name: Build Windows and Ubuntu installers
+
+on:
+  push:
+    branches: [codex/build-installers]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            name: SigurMark-Windows-x64
+            file: dist/SigurMark_Setup.exe
+          - runner: ubuntu-24.04
+            name: SigurMark-Linux-amd64
+            file: dist/SigurMark-Linux-amd64.deb
+    runs-on: ${{ matrix.runner }}
+    env:
+      YOLO_AUTOINSTALL: 'false'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils libgl1 libglib2.0-0t64
+      - name: Install build dependencies
+        run: python scripts/install_cpu_build_dependencies.py
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: python scripts/build.py --windows-installer
+      - name: Build Ubuntu installer
+        if: runner.os == 'Linux'
+        run: |
+          python scripts/build.py
+          bash scripts/linux/package_deb.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error
+          compression-level: 0
