@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-SigurMark (СигурМарк) 2.0 — Система интеллектуальной разметки и маркировки данных (СигурТех)
+SigurMark (СигурМарк) 3.0 — Система интеллектуальной разметки и маркировки данных (СигурТех)
 Local Backend Server, Video-to-Frames Pipeline, AI Threat/Weapon Detection,
 Dossier Auto-Cropping & Strict Dataset Exporter (ZIP/RAR + PDF/TXT)
 """
@@ -71,7 +71,7 @@ class SodoRequestHandler(SimpleHTTPRequestHandler):
         path = unquote(parsed.path)
 
         if path == '/api/status':
-            self._send_json({'status': 'ok', 'app': 'SigurMark', 'company': 'SigurTech', 'version': '2.0.0'})
+            self._send_json({'status': 'ok', 'app': 'SigurMark', 'company': 'SigurTech', 'version': '3.0.0'})
             return
 
         if path in ('/api/storage', '/api/appearance'):

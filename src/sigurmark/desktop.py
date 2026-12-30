@@ -119,6 +119,8 @@ def _mac_identity():
         if info is not None:
             info['CFBundleName'] = 'SigurMark'
             info['CFBundleDisplayName'] = 'SigurMark'
+            info['CFBundleShortVersionString'] = '3.0.0'
+            info['CFBundleVersion'] = '3.0.0'
 
 
 def _configure_mac_menu(english=False):
@@ -179,7 +181,7 @@ def main():
     app_url = f"http://127.0.0.1:{server.server_port}/index.html"
     if args.resume_project:
         app_url += '?resume=1'
-    print(f"[*] SigurMark Server 2.0 (СигурТех) started at {app_url}")
+    print(f"[*] SigurMark Server 3.0 (СигурТех) started at {app_url}")
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
 

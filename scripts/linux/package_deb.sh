@@ -31,7 +31,7 @@ Categories=Graphics;Utility;
 DESKTOP
 cat > "$stage/DEBIAN/control" <<'CONTROL'
 Package: sigurmark
-Version: 2.0.0
+Version: 3.0.0
 Architecture: amd64
 Maintainer: SigurMark Project
 Depends: libc6 (>= 2.39), libgl1, libglib2.0-0t64, xdg-utils

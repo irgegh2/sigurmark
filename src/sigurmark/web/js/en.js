@@ -519,7 +519,7 @@ export default {
   "Архив готов с предупреждением": "Archive ready with warnings",
   "Архив сохранён": "Archive saved",
   "В работе": "In progress",
-  "Версия 2.0": "Version 2.0",
+  "Версия 3.0": "Version 3.0",
   "Восстановить правки": "Restore changes",
   "Все изображения подключены": "All images linked",
   "Все источники": "All sources",
